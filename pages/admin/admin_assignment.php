@@ -8,6 +8,7 @@ ob_start();
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
 require_once __DIR__ . '/../../includes/request_category.php';
 require_once __DIR__ . '/../../includes/PriorityScore.php';
 
@@ -103,11 +104,27 @@ function assignmentConditionSecret(): string
     return maintaintrack_env('MAINTAINTRACK_CONDITION_HMAC_SECRET');
 }
 
+function assignmentLifecycleAppUrl(): string {
+    $base = rtrim(maintaintrack_env('LIFECYCLETRACK_APP_URL'), '/');
+    if ($base !== '') return $base;
+    $runtimePort = (int)(assignmentConditionRuntime()['ports']['lifecycle'] ?? 0);
+    if ($runtimePort > 0) return 'http://192.168.137.216:' . $runtimePort;
+    return strtolower(trim((string) getenv('LOCAL_STAGING_ALLOW_HTTP'))) === 'true'
+        ? 'http://192.168.137.216:443'
+        : '';
+
+}
+
 function assignmentConditionHandoffToken(string $entity, string $assetId, string $requestId, string $requestReference, string $generation): string
 {
     $secret = assignmentConditionSecret();
     $adminId = trim((string) ($_SESSION['user_id'] ?? ''));
     $returnUrl = maintaintrack_env('MAINTAINTRACK_ADMIN_RETURN_URL');
+    $runtimePort = (int)(assignmentConditionRuntime()['ports']['maintain'] ?? 0);
+    if ($returnUrl === '' && $runtimePort > 0) $returnUrl = 'http://192.168.137.216:' . $runtimePort . '/pages/admin/admin_assignment.php';
+    if ($returnUrl === '' && strtolower(trim((string) getenv('LOCAL_STAGING_ALLOW_HTTP'))) === 'true') {
+        $returnUrl = 'http://192.168.137.216:443/pages/admin/admin_assignment.php';
+    }
     if (
         $secret === '' || !assignmentUuid($adminId) || !assignmentUuid($requestId)
         || !assignmentUuid($generation) || $returnUrl === ''
@@ -221,7 +238,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['confirm_report_asset'
 
 // JSON API for assignment action. The secret key is used only by this server-side PHP file.
 if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
-    if (!assignmentIsAdmin()) assignmentJson(['success' => false, 'message' => 'Unauthorized. Sign in using an Admin account.'], 403);
+    if (!assignmentIsAdmin()) {
+        assignmentJson(['success' => false, 'message' => 'Unauthorized. Sign in using an Admin account.'], 403);
+    }
 
     $action = (string) ($_POST['action'] ?? $_GET['action'] ?? 'list');
 
@@ -229,6 +248,7 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
         if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($_SESSION['assignment_asset_review_csrf'], (string)($_POST['csrf'] ?? ''))) {
             assignmentJson(['success' => false, 'message' => 'Reload Assignments to continue.'], 403);
         }
+
         $requestId = trim((string) ($_POST['request_id'] ?? ''));
         $notes     = trim((string) ($_POST['notes'] ?? ''));
         $allowAny  = (string) ($_POST['allow_any'] ?? '') === '1';
@@ -245,14 +265,16 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             assignmentJson(['success' => false, 'message' => 'Choose at least one valid maintenance personnel (up to 20).'], 422);
         }
         foreach ($staffIds as $sid) {
-            if (!assignmentUuid($sid)) assignmentJson(['success' => false, 'message' => 'Invalid personnel ID.'], 422);
+            if (!assignmentUuid($sid)) {
+                assignmentJson(['success' => false, 'message' => 'Invalid personnel ID.'], 422);
+            }
         }
 
         // One lookup for all selected people. Every one must be an active maintenance account.
-        $inList = implode(',', array_map(fn($id) => '"' . $id . '"', $staffIds));
+        $inList      = implode(',', array_map(fn($id) => '"' . $id . '"', $staffIds));
         $staffLookup = assignmentSupabase('/rest/v1/users?user_id=in.(' . $inList . ')&select=user_id,full_name,email,role,status,specialization_category,specialization_type');
-        $people = is_array($staffLookup['data'] ?? null) ? $staffLookup['data'] : [];
-        $byId = [];
+        $people      = is_array($staffLookup['data'] ?? null) ? $staffLookup['data'] : [];
+        $byId        = [];
         foreach ($people as $p) $byId[(string) ($p['user_id'] ?? '')] = $p;
 
         $selected = [];
@@ -264,10 +286,17 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             $selected[] = $p;
         }
 
-        $requestLookup = assignmentSupabase('/rest/v1/maintenance_requests?request_id=eq.' . rawurlencode($requestId) . '&select=request_id,display_id,concern,status,assigned_to,approval_status,category,equipment_category,external_equipment_id,external_facility_id,asset_review_required,lifecycle_assessment_reference&limit=1');
+        $requestLookup = assignmentSupabase('/rest/v1/maintenance_requests?request_id=eq.' . rawurlencode($requestId) . '&select=request_id,display_id,concern,status,assigned_to,approval_status,category,equipment_category,external_equipment_id,external_facility_id,asset_review_required,lifecycle_assessment_reference,facility_id,room_id&limit=1');
         $request = is_array($requestLookup['data'] ?? null) ? ($requestLookup['data'][0] ?? null) : null;
-        if (!$requestLookup['success'] || !$request) assignmentJson(['success' => false, 'message' => 'Request not found. Refresh the page and try again.'], 404);
-        if (!assignmentStatusOpen((string) ($request['status'] ?? ''))) assignmentJson(['success' => false, 'message' => 'Completed or closed requests cannot be assigned.'], 409);
+        if (!$requestLookup['success'] || !$request) {
+            assignmentJson(['success' => false, 'message' => 'Request not found. Refresh the page and try again.'], 404);
+        }
+        if (!mtAdminMayAccessRequest((string) $requestId)) {
+            assignmentJson(['success' => false, 'message' => 'This request is outside your assigned areas.'], 403);
+        }
+        if (!assignmentStatusOpen((string) ($request['status'] ?? ''))) {
+            assignmentJson(['success' => false, 'message' => 'Completed or closed requests cannot be assigned.'], 409);
+        }
 
         // A request must be approved by the secretary before it can be assigned to anyone.
         if (strtolower(trim((string) ($request['approval_status'] ?? ''))) !== 'approved') {
@@ -275,7 +304,8 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
         }
 
         $externalEquipmentId = trim((string)($request['external_equipment_id'] ?? ''));
-        $externalFacilityId = trim((string)($request['external_facility_id'] ?? ''));
+        $externalFacilityId  = trim((string)($request['external_facility_id'] ?? ''));
+
         if (!empty($request['asset_review_required'])) {
             assignmentJson(['success' => false, 'message' => 'Confirm the reported asset before assigning this request.'], 409);
         }
@@ -297,12 +327,14 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
 
         // Skip anyone who is already on this request, so nobody is added twice.
         $existing = assignmentSupabase('/rest/v1/assignments?request_id=eq.' . rawurlencode($requestId) . '&select=assigned_to');
-        $already = [];
+        $already  = [];
         if ($existing['success'] && is_array($existing['data'])) {
             foreach ($existing['data'] as $row) $already[(string) ($row['assigned_to'] ?? '')] = true;
         }
         $newPeople = array_values(array_filter($selected, fn($p) => !isset($already[(string) $p['user_id']])));
-        if (!$newPeople) assignmentJson(['success' => false, 'message' => 'All selected personnel are already assigned to this request.'], 409);
+        if (!$newPeople) {
+            assignmentJson(['success' => false, 'message' => 'All selected personnel are already assigned to this request.'], 409);
+        }
 
         $actorId = (string) ($_SESSION['user_id'] ?? '');
         $actor   = assignmentUuid($actorId) ? $actorId : null;
@@ -313,15 +345,16 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
         $schedule = [];
         foreach (['scheduled_start' => 'p_start', 'scheduled_end' => 'p_end'] as $field => $parameter) {
             $value = trim((string)($_POST[$field] ?? ''));
-            $date = $value !== '' ? DateTimeImmutable::createFromFormat('!Y-m-d\TH:i', $value, new DateTimeZone('Asia/Manila')) : null;
+            $date = $value !== '' ? DateTimeImmutable::createFromFormat('!Y-m-d\\TH:i', $value, new DateTimeZone('Asia/Manila')) : null;
             if ($value !== '' && (!$date || $date->format('Y-m-d\TH:i') !== $value)) {
                 assignmentJson(['success' => false, 'message' => 'Enter valid schedule dates.'], 422);
             }
             $schedule[$parameter] = $date?->format(DATE_ATOM);
         }
+
         $assign = assignmentSupabase('/rest/v1/rpc/maintain_schedule_and_assign', 'POST', [
             'p_request_id' => $requestId,
-            'p_staff_ids' => array_map(fn($p) => (string) $p['user_id'], $newPeople),
+            'p_staff_ids'  => array_map(fn($p) => (string) $p['user_id'], $newPeople),
             'p_assigned_by' => $actor,
             'p_notes' => $notes !== '' ? $notes : null,
         ] + $schedule);
@@ -332,6 +365,7 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
                 'message' => 'Could not assign the request. ' . (string) ($assign['error'] ?? 'Supabase did not confirm the assignment.'),
             ], 502);
         }
+
         $actualAssignedIds = is_array($assignData['assigned_ids'] ?? null)
             ? array_map('strval', $assignData['assigned_ids'])
             : array_map(fn($p) => (string) $p['user_id'], $newPeople);
@@ -344,11 +378,11 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             $actualAssigned
         ));
         $savedRequest = [
-            'request_id' => $requestId,
-            'display_id' => $request['display_id'] ?? '',
-            'concern' => $request['concern'] ?? '',
-            'status' => 'Assigned',
-            'assigned_to' => (string) ($assignData['assigned_to'] ?? ''),
+            'request_id'    => $requestId,
+            'display_id'    => $request['display_id'] ?? '',
+            'concern'       => $request['concern'] ?? '',
+            'status'        => 'Assigned',
+            'assigned_to'   => (string) ($assignData['assigned_to'] ?? ''),
             'date_assigned' => gmdate('c'),
         ];
 
@@ -377,18 +411,18 @@ if (!assignmentIsAdmin()) {
 
     // Show only secretary-approved, genuinely unassigned requests.
     // Rejected requests are excluded from the assignment queue.
-    $requestsResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,assigned_to,approval_status,date_reported,created_at,facility_id,specific_area,equipment_id,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_link_generation&approval_status=eq.Approved&assigned_to=is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc');
+    $requestsResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,assigned_to,approval_status,date_reported,created_at,facility_id,specific_area,equipment_id,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_review_required,lifecycle_assessment_reference,asset_link_generation&approval_status=eq.Approved&assigned_to=is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc' . mtAreaRequestFilter());
 
     if (!$usersResult['success']) {
         $pageError = 'Could not load maintenance personnel: ' . (string) $usersResult['error'];
     } elseif (!$requestsResult['success']) {
         $pageError = 'Could not load unassigned requests: ' . (string) $requestsResult['error'];
     } else {
-        $staffRows = is_array($usersResult['data']) ? $usersResult['data'] : [];
+        $staffRows   = is_array($usersResult['data']) ? $usersResult['data'] : [];
         $requestRows = is_array($requestsResult['data']) ? $requestsResult['data'] : [];
 
         // Open requests that already have a lead worker. Rejected requests are not active work.
-        $tasksResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,status,assigned_to,date_reported,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_link_generation&assigned_to=not.is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc');
+        $tasksResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,status,assigned_to,date_reported,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_link_generation&assigned_to=not.is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc' . mtAreaRequestFilter());
         $openRequests = [];
         if ($tasksResult['success'] && is_array($tasksResult['data'])) {
             foreach ($tasksResult['data'] as $task) {
@@ -397,7 +431,7 @@ if (!assignmentIsAdmin()) {
         }
 
         // Every worker on a request (lead and extras) comes from the assignments table.
-        $pairs = [];
+        $pairs      = [];
         $assignRows = assignmentSupabase('/rest/v1/assignments?select=request_id,assigned_to&order=assigned_at.asc');
         if ($assignRows['success'] && is_array($assignRows['data'])) {
             foreach ($assignRows['data'] as $ar) {
@@ -410,7 +444,7 @@ if (!assignmentIsAdmin()) {
         }
 
         $tasksByStaff = [];
-        $seen = [];
+        $seen         = [];
         foreach ($pairs as [$owner, $rid]) {
             if ($owner === '' || !isset($openRequests[$rid])) continue;
             $key = $owner . '|' . $rid;
@@ -418,12 +452,12 @@ if (!assignmentIsAdmin()) {
             $seen[$key] = true;
             $task = $openRequests[$rid];
             $taskExternalEquipmentId = (string) ($task['external_equipment_id'] ?? '');
-            $taskExternalFacilityId = (string) ($task['external_facility_id'] ?? '');
+            $taskExternalFacilityId  = (string) ($task['external_facility_id'] ?? '');
             $tasksByStaff[$owner][] = [
-                'request_id' => $rid,
-                'id'         => (string) ($task['display_id'] ?? $rid ?: 'Request'),
-                'issue'      => (string) ($task['concern'] ?? 'Maintenance concern'),
-                'status'     => (string) ($task['status'] ?? 'Assigned'),
+                'request_id'              => $rid,
+                'id'                      => (string) ($task['display_id'] ?? $rid ?: 'Request'),
+                'issue'                   => (string) ($task['concern'] ?? 'Maintenance concern'),
+                'status'                  => (string) ($task['status'] ?? 'Assigned'),
                 'external_equipment_name' => (string) ($task['external_equipment_name'] ?? ''),
                 'external_equipment_url' => assignmentLifecycleConditionUrl($taskExternalEquipmentId, $taskExternalFacilityId, (string)$rid, (string)($task['display_id'] ?? $rid), (string)($task['asset_link_generation'] ?? '')),
                 'external_facility_name' => (string) ($task['external_facility_name'] ?? ''),
@@ -431,8 +465,8 @@ if (!assignmentIsAdmin()) {
         }
 
         foreach ($staffRows as $row) {
-            $id = (string) ($row['user_id'] ?? '');
-            $name = (string) ($row['full_name'] ?? 'Unnamed personnel');
+            $id    = (string) ($row['user_id'] ?? '');
+            $name  = (string) ($row['full_name'] ?? 'Unnamed personnel');
             $parts = preg_split('/\s+/', trim($name)) ?: [];
             $initials = strtoupper(substr($parts[0] ?? 'M', 0, 1) . (count($parts) > 1 ? substr($parts[count($parts) - 1], 0, 1) : ''));
 
@@ -451,7 +485,7 @@ if (!assignmentIsAdmin()) {
 
         // Request location/equipment labels are optional lookups; core request list still loads if these tables are unavailable.
         $facilitiesById = [];
-        $equipmentById = [];
+        $equipmentById  = [];
         $facilityResult = assignmentSupabase('/rest/v1/facilities?select=facility_id,name');
         if ($facilityResult['success'] && is_array($facilityResult['data'])) {
             foreach ($facilityResult['data'] as $f) $facilitiesById[(string) $f['facility_id']] = (string) $f['name'];
@@ -474,38 +508,38 @@ if (!assignmentIsAdmin()) {
         }
 
         foreach ($requestRows as $row) {
-            $facilityId = (string) ($row['facility_id'] ?? '');
-            $equipmentId = (string) ($row['equipment_id'] ?? '');
-            $externalFacilityId = (string) ($row['external_facility_id'] ?? '');
+            $facilityId          = (string) ($row['facility_id'] ?? '');
+            $equipmentId         = (string) ($row['equipment_id'] ?? '');
+            $externalFacilityId  = (string) ($row['external_facility_id'] ?? '');
             $externalEquipmentId = (string) ($row['external_equipment_id'] ?? '');
-            $externalEquipment = $externalEquipmentById[$externalEquipmentId] ?? [];
+            $externalEquipment        = $externalEquipmentById[$externalEquipmentId] ?? [];
             $externalEquipmentPayload = is_array($externalEquipment['payload'] ?? null) ? $externalEquipment['payload'] : [];
-            $lifecycleEquipmentName = trim((string) ($row['external_equipment_name'] ?? $externalEquipmentPayload['name'] ?? 'LifeCycleTrack equipment'));
-            $requestKey = (string)($row['request_id'] ?? '');
+            $lifecycleEquipmentName   = trim((string) ($row['external_equipment_name'] ?? $externalEquipmentPayload['name'] ?? 'LifeCycleTrack equipment'));
+            $requestKey       = (string)($row['request_id'] ?? '');
             $requestReference = (string)($row['display_id'] ?? $requestKey);
-            $assetReviewRequired = !empty($row['asset_review_required']);
+            $assetReviewRequired      = !empty($row['asset_review_required']);
             $requiresConditionAssessment = $externalEquipmentId !== '' || $externalFacilityId !== '';
             $requiredEntity = $externalEquipmentId !== '' ? 'equipment' : 'facility';
             $requiredAssetId = $externalEquipmentId !== '' ? $externalEquipmentId : $externalFacilityId;
             $lifecycleEquipmentUrl = $assetReviewRequired ? '' : assignmentLifecycleConditionUrl($externalEquipmentId, $externalFacilityId, $requestKey, $requestReference, (string)($row['asset_link_generation'] ?? ''));
 
             $unassigned[] = [
-                'request_id'         => $requestKey,
-                'id'                 => (string) ($row['display_id'] ?? $row['request_id'] ?? 'Request'),
-                'issue'              => (string) ($row['concern'] ?? 'Maintenance concern'),
-                'description'        => (string) ($row['description'] ?? ''),
-                'status'             => (string) ($row['status'] ?? 'Pending'),
-                'priority'           => (string) ($row['priority'] ?? 'Medium'),
-                'category'           => (string) ($row['category'] ?? ''),
-                'equipment_category' => (string) ($row['equipment_category'] ?? ''),
-                'facility'           => $facilitiesById[$facilityId] ?? '',
-                'location'           => (($facilitiesById[$facilityId] ?? '') . (!empty($row['specific_area']) ? ' · ' . $row['specific_area'] : '')),
-                'equipment'          => $externalEquipmentId !== '' ? $lifecycleEquipmentName . ' (LifeCycleTrack)' : ($equipmentById[$equipmentId] ?? ''),
-                'external_equipment_id' => $externalEquipmentId,
-                'external_equipment_name' => $lifecycleEquipmentName,
+                'request_id'                   => $requestKey,
+                'id'                           => (string) ($row['display_id'] ?? $row['request_id'] ?? 'Request'),
+                'issue'                        => (string) ($row['concern'] ?? 'Maintenance concern'),
+                'description'                  => (string) ($row['description'] ?? ''),
+                'status'                       => (string) ($row['status'] ?? 'Pending'),
+                'priority'                     => (string) ($row['priority'] ?? 'Medium'),
+                'category'                     => (string) ($row['category'] ?? ''),
+                'equipment_category'           => (string) ($row['equipment_category'] ?? ''),
+                'facility'                     => $facilitiesById[$facilityId] ?? '',
+                'location'                     => (($facilitiesById[$facilityId] ?? '') . (!empty($row['specific_area']) ? ' · ' . $row['specific_area'] : '')),
+                'equipment'                    => $externalEquipmentId !== '' ? $lifecycleEquipmentName . ' (LifeCycleTrack)' : ($equipmentById[$equipmentId] ?? ''),
+                'external_equipment_id'        => $externalEquipmentId,
+                'external_equipment_name'      => $lifecycleEquipmentName,
                 'external_equipment_condition' => (string) ($externalEquipmentPayload['condition'] ?? 'Not available in MaintainTrack yet'),
-                'external_equipment_url' => $lifecycleEquipmentUrl,
-                'external_facility_name' => (string) ($row['external_facility_name'] ?? ''),
+                'external_equipment_url'       => $lifecycleEquipmentUrl,
+                'external_facility_name'       => (string) ($row['external_facility_name'] ?? ''),
                 'requires_condition_assessment' => $requiresConditionAssessment,
                 'condition_assessed' => !$assetReviewRequired && (!$requiresConditionAssessment || !empty($row['lifecycle_assessment_reference'])),
                 'date'               => (string) ($row['date_reported'] ?? $row['created_at'] ?? ''),
@@ -514,9 +548,9 @@ if (!assignmentIsAdmin()) {
 
         // The priority score is still calculated and shown on each card as extra information,
         // but it no longer decides the order of the list (see the first-come-first-served sort below).
-        // The stored priority (Low / Medium / High ) is the term; recurrence is counted against the last 30 days of all requests.
+        // The stored priority (Low / Medium / High) is the term; recurrence is counted against the last 30 days of all requests.
         try {
-            $sinceIso = gmdate('Y-m-d\TH:i:s\Z', time() - PRIORITY_RECURRENCE_WINDOW_DAYS * 86400);
+            $sinceIso     = gmdate('Y-m-d\TH:i:s\Z', time() - PRIORITY_RECURRENCE_WINDOW_DAYS * 86400);
             $recentResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,equipment_id,date_reported&date_reported=gte.' . rawurlencode($sinceIso));
 
             $recentContext = [];
@@ -543,7 +577,7 @@ if (!assignmentIsAdmin()) {
 
             foreach ($unassigned as &$u) {
                 $sc = $scoreById[$u['request_id']] ?? null;
-                $u['score'] = $sc['_score'] ?? null;
+                $u['score']     = $sc['_score'] ?? null;
                 $u['score_tip'] = $sc ? priorityScoreTooltip($sc) : '';
             }
             unset($u);
@@ -1510,8 +1544,10 @@ renderHead('Assignments & Personnel', 'Assignment.css');
                 });
             });
         });
-        const staffData = <?= json_encode($staff, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
-        let unassignedData = <?= json_encode($unassigned, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+    });
+
+    const staffData = <?= json_encode($staff, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+    let unassignedData = <?= json_encode($unassigned, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 
         // Keep the browser-side category check aligned with the server-side exact match.
         const PRIORITY_RANK = {
@@ -1980,6 +2016,222 @@ renderHead('Assignments & Personnel', 'Assignment.css');
         filterStaff();
         filterRequests();
     });
+
+    // ---------- Workload modal ----------
+    function openWorkload(staffId) {
+        const member = staffData.find(s => s.id === staffId); if (!member) return;
+        $('workloadModalTitle').textContent = member.name + "'s Workload";
+        $('workloadModalEmail').textContent = member.email || 'No email available';
+        const summary = $('workloadSummary'); summary.innerHTML = '';
+        [member.specialization_category || 'Unspecified category', member.specialization_type || 'Specialization not set',
+         member.tasks.length + ' open ' + (member.tasks.length === 1 ? 'task' : 'tasks')].forEach(label => {
+            const span = document.createElement('span'); span.textContent = label; summary.appendChild(span);
+        });
+        const list = $('workloadTaskList'); list.innerHTML = '';
+        if (!member.tasks.length) {
+            const li = document.createElement('li'); li.className = 'assignment-empty';
+            li.textContent = 'No open requests assigned to this personnel.'; list.appendChild(li);
+        }
+        member.tasks.forEach(task => {
+            const li = document.createElement('li'); li.className = 'workload-task';
+            const info = document.createElement('div'); info.className = 'workload-task-info';
+            const id = document.createElement('strong'); id.textContent = task.id;
+            const issue = document.createElement('span'); issue.textContent = task.issue;
+            info.append(id, issue);
+            if (task.external_equipment_url) {
+                const conditionLink = document.createElement('a');
+                conditionLink.href = task.external_equipment_url;
+                conditionLink.target = '_blank';
+                conditionLink.rel = 'noopener noreferrer';
+                conditionLink.textContent = 'Update LifeCycleTrack condition & history' + (task.external_equipment_name ? ' · ' + task.external_equipment_name : (task.external_facility_name ? ' · choose equipment at ' + task.external_facility_name : ''));
+                conditionLink.style.cssText = 'display:inline-flex;align-items:center;margin-top:7px;padding:7px 10px;border-radius:8px;background:#1767a8;color:#fff;font-size:11px;font-weight:700;text-decoration:none;';
+                info.appendChild(conditionLink);
+            }
+            const status = document.createElement('span'); status.className = 'workload-task-status'; status.textContent = task.status;
+            li.append(info, status); list.appendChild(li);
+        });
+        workloadModal.style.display = 'flex';
+    }
+    staffList.querySelectorAll('.staff-item').forEach(item => item.addEventListener('click', () => openWorkload(item.dataset.staffId)));
+    $('workloadModalClose').addEventListener('click', () => closeModal(workloadModal));
+    $('workloadModalCloseBtn').addEventListener('click', () => closeModal(workloadModal));
+
+    // ---------- Electrical filter helpers ----------
+    function isElectricalRequest(category) {
+        const key = String(category || '').replace(/[^a-z]/gi, '').toLowerCase();
+        return key === 'electrical';
+    }
+    function normalizeSpecializationCategory(category) {
+        const value = String(category || '').trim();
+        return value.replace(/[^a-z]/gi, '').toLowerCase() === 'nonelectrical'
+            ? 'Non-Electrical'
+            : value;
+    }
+    function eligibleStaff() {
+        const electrical = currentRequest && isElectricalRequest(currentRequest.category);
+        if (!electrical || allowAnyStaff.checked) return staffData;
+        return staffData.filter(s => (s.specialization_category || '').toLowerCase() === 'electrical');
+    }
+
+    // ---------- Multi-select personnel checklist (Assign modal) ----------
+    function selectedStaffIds() {
+        return [...assignStaffList.querySelectorAll('input[type=checkbox]:checked')].map(cb => cb.value);
+    }
+    function updateSelectedCount() {
+        $('assignSelectedCount').textContent = selectedStaffIds().length + ' selected';
+    }
+    function buildStaffChecks(keepChecked) {
+        const previous = new Set(keepChecked || []);
+        const electrical = !!(currentRequest && isElectricalRequest(currentRequest.category));
+        const list = eligibleStaff();
+
+        if (electrical) {
+            assignFilterNote.style.display = 'block';
+            assignFilterNote.classList.toggle('warn', !allowAnyStaff.checked && list.length === 0);
+            assignFilterNote.textContent = allowAnyStaff.checked
+                ? 'Electrical request: all personnel are shown, and any of them can be assigned.'
+                : 'Electrical request: showing Electrical personnel only (' + list.length + ').';
+        } else {
+            assignFilterNote.style.display = 'none';
+        }
+
+        assignStaffList.innerHTML = '';
+        if (!list.length) {
+            const empty = document.createElement('div'); empty.className = 'assignment-empty';
+            empty.textContent = electrical
+                ? 'No Electrical personnel are available. Tick "Show and allow all personnel" to choose someone else.'
+                : 'No active maintenance personnel.';
+            assignStaffList.appendChild(empty);
+            updateSelectedCount();
+            return;
+        }
+
+        list.forEach(s => {
+            const label = document.createElement('label'); label.className = 'staff-check';
+            const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = s.id; cb.checked = previous.has(s.id);
+            cb.addEventListener('change', updateSelectedCount);
+            const txt = document.createElement('span'); txt.className = 'staff-check-text';
+            const name = document.createElement('strong'); name.textContent = s.name;
+            const meta = document.createElement('small');
+            meta.textContent = (s.specialization_category || 'Unspecified') + ' · ' + (s.specialization_type || 'Specialization not set') + ' · ' + s.tasks.length + ' open';
+            txt.append(name, meta);
+            label.append(cb, txt);
+            assignStaffList.appendChild(label);
+        });
+        updateSelectedCount();
+    }
+
+    // Changing the allow-all toggle rebuilds the list, keeping anyone still eligible.
+    allowAnyStaff.addEventListener('change', () => buildStaffChecks(selectedStaffIds()));
+
+    // Keep counts on the personnel cards in sync after an assignment, then re-apply the personnel filters and sort.
+    function refreshStaffUi() {
+        staffList.querySelectorAll('.staff-item').forEach(item => {
+            const s = staffData[Number(item.dataset.staffIndex)];
+            const meta = item.querySelector('.staff-meta');
+            if (meta) meta.textContent = (s.specialization_category || 'Unspecified category') + ' · ' + s.tasks.length + ' open ' + (s.tasks.length === 1 ? 'task' : 'tasks');
+        });
+        filterStaff();
+    }
+
+    // ---------- Assign modal ----------
+    function openAssignModal(btn) {
+        const article = btn.closest('.unassigned-item');
+        currentRequest = {
+            id: btn.dataset.requestId, displayId: btn.dataset.requestDisplayId, issue: btn.dataset.requestIssue,
+            element: article,
+            category: article.dataset.requestCategory || article.dataset.requestEquipmentCategory || ''
+        };
+        $('assignModalRequestId').textContent = currentRequest.displayId;
+        $('assignModalIssue').textContent = currentRequest.issue;
+        assignNotes.value = '';
+        $('scheduledStart').value = '';
+        $('scheduledEnd').value = '';
+        allowAnyStaff.checked = false;
+        buildStaffChecks([]);
+        assignConfirm.disabled = false; assignConfirm.textContent = 'Confirm Assignment';
+        assignModal.style.display = 'flex';
+    }
+    function closeAssignModal() { assignModal.style.display = 'none'; currentRequest = null; }
+
+    unassignedList.addEventListener('click', e => {
+        const btn = e.target.closest('.assign-button');
+        if (btn && !btn.disabled) { e.stopPropagation(); openAssignModal(btn); }
+    });
+    $('assignModalClose').addEventListener('click', closeAssignModal);
+    $('assignModalCancel').addEventListener('click', closeAssignModal);
+
+    // ---------- Confirm assignment (saves to Supabase through PHP) ----------
+    assignConfirm.addEventListener('click', async function () {
+        if (!currentRequest) return;
+        const staffIds = selectedStaffIds();
+        if (!staffIds.length) {
+            showMessage('warning', 'No personnel selected', 'Please choose at least one maintenance personnel to assign this request to.');
+            return;
+        }
+
+        const req = currentRequest;
+        assignConfirm.disabled = true; assignConfirm.textContent = 'Assigning...';
+
+        try {
+            const body = new URLSearchParams();
+            body.set('assignment_api', '1');
+            body.set('action', 'assign');
+            body.set('request_id', req.id);
+            body.set('notes', assignNotes.value.trim());
+            body.set('allow_any', allowAnyStaff.checked ? '1' : '0');
+            staffIds.forEach(id => body.append('staff_ids[]', id));
+
+            const res = await fetch(window.location.pathname, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                credentials: 'same-origin',
+                body: body
+            });
+            let data = null;
+            try { data = await res.json(); } catch (_) {}
+            if (!res.ok || !data || !data.success) {
+                throw new Error((data && data.message) || 'Could not assign the request (HTTP ' + res.status + ').');
+            }
+
+            // Add the task to every person who was assigned.
+            (data.assigned || []).forEach(id => {
+                const member = staffData.find(s => s.id === id);
+                if (member) member.tasks.push({ request_id: req.id, id: req.displayId, issue: req.issue, status: 'Assigned' });
+            });
+
+            // Remove the request from the unassigned list.
+            unassignedData = unassignedData.filter(u => u.request_id !== req.id);
+            if (req.element) req.element.remove();
+            $('unassignedTotal').textContent = unassignedData.length;
+            if (!unassignedData.length && !unassignedList.querySelector('.assignment-empty')) {
+                const empty = document.createElement('div'); empty.className = 'assignment-empty';
+                empty.textContent = 'There are no approved unassigned requests right now.';
+                unassignedList.appendChild(empty);
+            }
+            refreshStaffUi();
+            filterRequests();
+
+            closeAssignModal();
+            showMessage('success', 'Request assigned', data.message || ('Request ' + req.displayId + ' has been assigned.'));
+            if (window.AppToast) window.AppToast.show('Request assigned successfully.');
+        } catch (err) {
+            assignConfirm.disabled = false; assignConfirm.textContent = 'Confirm Assignment';
+            showMessage('danger', 'Assignment failed', err.message || 'Something went wrong. Please try again.');
+        }
+    });
+
+    // ---------- Close modals: outside click + Escape ----------
+    [workloadModal, assignModal].forEach(m => m.addEventListener('click', e => { if (e.target === m) m.style.display = 'none'; }));
+    systemModal.addEventListener('click', e => { if (e.target === systemModal) systemModal.style.display = 'none'; });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { workloadModal.style.display = 'none'; assignModal.style.display = 'none'; systemModal.style.display = 'none'; }
+    });
+
+    // Apply the default sort and filters once on load.
+    filterStaff();
+    filterRequests();
+});
 </script>
 
 <?php renderFoot(); ?>

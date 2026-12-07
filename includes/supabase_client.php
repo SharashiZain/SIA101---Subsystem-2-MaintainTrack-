@@ -5,23 +5,30 @@ declare(strict_types=1);
  * Supabase Configuration
  * Project: MaintainTrack / SIA
  * Region: Singapore
+ *
+ * maintaintrack_env() is defined once in environment.php (loaded below).
+ * It is NOT declared in this file, which previously caused a fatal
+ * "Cannot redeclare maintaintrack_env()" error.
  */
 
 require_once __DIR__ . '/environment.php';
 
-define('SUPABASE_URL', maintaintrack_env('MAINTAINTRACK_SUPABASE_URL'));
-define('SUPABASE_ANON_KEY', maintaintrack_env('MAINTAINTRACK_SUPABASE_ANON_KEY'));
-define('SUPABASE_SECRET_KEY', maintaintrack_env('MAINTAINTRACK_SUPABASE_SECRET_KEY'));
+/* Accept the MAINTAINTRACK_ prefixed names (used in .env) and the short names as a fallback. */
+$mtSupabaseUrl = maintaintrack_env('MAINTAINTRACK_SUPABASE_URL') ?: maintaintrack_env('SUPABASE_URL');
+$mtSupabaseAnonKey = maintaintrack_env('MAINTAINTRACK_SUPABASE_ANON_KEY') ?: maintaintrack_env('SUPABASE_ANON_KEY');
+$mtSupabaseSecretKey = maintaintrack_env('MAINTAINTRACK_SUPABASE_SECRET_KEY') ?: maintaintrack_env('SUPABASE_SECRET_KEY');
 
-define('SUPABASE_STORAGE_BUCKET', 'report-images');
+if (!defined('SUPABASE_URL')) define('SUPABASE_URL', $mtSupabaseUrl);
+if (!defined('SUPABASE_ANON_KEY')) define('SUPABASE_ANON_KEY', $mtSupabaseAnonKey);
+if (!defined('SUPABASE_SECRET_KEY')) define('SUPABASE_SECRET_KEY', $mtSupabaseSecretKey);
 
-
+if (!defined('SUPABASE_STORAGE_BUCKET')) define('SUPABASE_STORAGE_BUCKET', 'report-images');
 
 /**
  * Send a request to the Supabase REST API.
  *
  * @param string      $endpoint    API endpoint, e.g. /rest/v1/maintenance_requests
- * @param string      $method      GET, POST, PATCH, DELETE
+ * @param string      $method      GET, POST, PATCH, PUT, DELETE
  * @param array|null  $data        JSON request body
  * @param string|null $accessToken Supabase user access token, when authenticated
  *

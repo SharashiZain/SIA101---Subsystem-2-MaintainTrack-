@@ -5,6 +5,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
+mtRequireSuperAdmin();
 
 /*
  * MaintainTrack - User & Role Management
@@ -187,6 +189,41 @@ function userLastActiveLabel(?string $date): string
    API HANDLERS
    ========================================================= */
 
+/* Read the chosen areas from the form: JSON list of "f:<facility id>" and "r:<room id>". */
+function usersValidAreas($raw): array
+{
+    $list = json_decode((string) $raw, true);
+    $out = ['facility' => [], 'room' => []];
+    if (!is_array($list)) return $out;
+    foreach ($list as $item) {
+        $item = (string) $item;
+        if (preg_match('/^f:([0-9a-f-]{36})$/i', $item, $m)) $out['facility'][] = strtolower($m[1]);
+        elseif (preg_match('/^r:([0-9a-f-]{36})$/i', $item, $m)) $out['room'][] = strtolower($m[1]);
+    }
+    $out['facility'] = array_values(array_unique($out['facility']));
+    $out['room'] = array_values(array_unique($out['room']));
+    return $out;
+}
+
+function usersAreaCount(array $areas): int
+{
+    return count($areas['facility']) + count($areas['room']);
+}
+
+/* Replace a user's areas. Level '' or 'super' clears them; 'basic' stores the chosen areas. */
+function usersSaveAdminAreas(string $userId, string $level, array $areas): ?string
+{
+    $cleared = usersSupabaseRequest('/rest/v1/admin_areas?admin_user_id=eq.' . rawurlencode($userId), 'DELETE');
+    if (!$cleared['success']) return 'Could not update admin areas: ' . (string) $cleared['error'];
+    if ($level !== 'basic') return null;
+    $rows = [];
+    foreach ($areas['facility'] as $id) $rows[] = ['admin_user_id' => $userId, 'facility_id' => $id, 'room_id' => null];
+    foreach ($areas['room'] as $id) $rows[] = ['admin_user_id' => $userId, 'facility_id' => null, 'room_id' => $id];
+    if (!$rows) return 'Choose at least one facility or room for a Basic Admin.';
+    $saved = usersSupabaseRequest('/rest/v1/admin_areas', 'POST', $rows);
+    return $saved['success'] ? null : 'Could not save admin areas: ' . (string) $saved['error'];
+}
+
 if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
     if (!usersIsAdmin()) {
         usersJsonResponse([
@@ -198,6 +235,29 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
     $action = (string) ($_POST['action'] ?? $_GET['action'] ?? 'list');
 
     /* LIST USERS */
+    if ($action === 'areas') {
+        $userId = trim((string) ($_GET['user_id'] ?? $_POST['user_id'] ?? ''));
+        if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $userId)) {
+            usersJsonResponse(['success' => false, 'message' => 'Invalid user.'], 422);
+        }
+        $who = usersSupabaseRequest('/rest/v1/users?select=admin_level&user_id=eq.' . rawurlencode($userId) . '&limit=1');
+        $areasRes = usersSupabaseRequest('/rest/v1/admin_areas?select=facility_id,room_id&admin_user_id=eq.' . rawurlencode($userId));
+        if (!$areasRes['success'] || !is_array($areasRes['data'])) {
+            usersJsonResponse(['success' => false, 'message' => 'Could not load admin areas.'], 502);
+        }
+        $facilityIds = []; $roomIds = [];
+        foreach ($areasRes['data'] as $row) {
+            if (!empty($row['facility_id'])) $facilityIds[] = (string) $row['facility_id'];
+            if (!empty($row['room_id'])) $roomIds[] = (string) $row['room_id'];
+        }
+        usersJsonResponse([
+            'success' => true,
+            'admin_level' => (string) ($who['data'][0]['admin_level'] ?? ''),
+            'facility_ids' => $facilityIds,
+            'room_ids' => $roomIds
+        ]);
+    }
+
     if ($action === 'list') {
         $result = usersSupabaseRequest(
             '/rest/v1/users?select=user_id,display_id,full_name,email,role,status,specialization_category,specialization_type,last_active,created_at,updated_at&order=created_at.desc'
@@ -281,6 +341,17 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
             $specializationType = '';
         }
 
+        $adminLevel = $role === 'admin' ? strtolower(trim((string) ($_POST['admin_level'] ?? ''))) : '';
+        $adminAreas = usersValidAreas($_POST['admin_areas'] ?? '');
+        if ($role === 'admin') {
+            if (!in_array($adminLevel, ['super', 'basic'], true)) {
+                usersJsonResponse(['success' => false, 'message' => 'Choose Super Admin or Basic Admin.'], 422);
+            }
+            if ($adminLevel === 'basic' && usersAreaCount($adminAreas) === 0) {
+                usersJsonResponse(['success' => false, 'message' => 'Choose at least one area for this Basic Admin.'], 422);
+            }
+        }
+
         $currentResult = usersSupabaseRequest(
             '/rest/v1/users?user_id=eq.' . rawurlencode($userId) .
             '&select=user_id,email,auth_user_id&limit=1'
@@ -337,6 +408,7 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
                 'status' => $status,
                 'specialization_category' => $role === 'maintenance' ? $specializationCategory : null,
                 'specialization_type' => $role === 'maintenance' ? $specializationType : null,
+                'admin_level' => $role === 'admin' ? $adminLevel : null,
                 'updated_at' => gmdate('c')
             ]
         );
@@ -368,6 +440,11 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
                 'success' => false,
                 'message' => 'No user was updated.'
             ], 404);
+        }
+
+        $areaError = usersSaveAdminAreas($userId, $role === 'admin' ? $adminLevel : '', $adminAreas);
+        if ($areaError !== null) {
+            usersJsonResponse(['success' => false, 'message' => 'The profile was saved, but the areas were not: ' . $areaError], 502);
         }
 
         usersJsonResponse([
@@ -533,6 +610,17 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
             $specializationType = '';
         }
 
+        $adminLevel = $role === 'admin' ? strtolower(trim((string) ($_POST['admin_level'] ?? ''))) : '';
+        $adminAreas = usersValidAreas($_POST['admin_areas'] ?? '');
+        if ($role === 'admin') {
+            if (!in_array($adminLevel, ['super', 'basic'], true)) {
+                usersJsonResponse(['success' => false, 'message' => 'Choose Super Admin or Basic Admin.'], 422);
+            }
+            if ($adminLevel === 'basic' && usersAreaCount($adminAreas) === 0) {
+                usersJsonResponse(['success' => false, 'message' => 'Choose at least one area for this Basic Admin.'], 422);
+            }
+        }
+
         $authResult = usersSupabaseRequest(
             '/auth/v1/admin/users',
             'POST',
@@ -576,6 +664,7 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
                 'status' => $status,
                 'specialization_category' => $role === 'maintenance' ? $specializationCategory : null,
                 'specialization_type' => $role === 'maintenance' ? $specializationType : null,
+                'admin_level' => $role === 'admin' ? $adminLevel : null,
                 'auth_user_id' => $authUserId,
                 'updated_at' => gmdate('c')
             ]
@@ -598,6 +687,13 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
             ], 502);
         }
 
+        if ($role === 'admin') {
+            $areaError = usersSaveAdminAreas((string) ($profileResult['data'][0]['user_id'] ?? ''), $adminLevel, $adminAreas);
+            if ($areaError !== null) {
+                usersJsonResponse(['success' => false, 'message' => 'The account was created, but its areas were not saved: ' . $areaError . ' Open Edit to set them again.'], 502);
+            }
+        }
+
         usersJsonResponse([
             'success' => true,
             'message' => 'User account created successfully.',
@@ -614,6 +710,29 @@ if (isset($_GET['users_api']) || isset($_POST['users_api'])) {
 /* =========================================================
    LOAD PAGE DATA
    ========================================================= */
+
+/* Facilities with their rooms, for the admin area picker (rooms are reached through floors). */
+$areaTree = [];
+$areaFacilities = usersSupabaseRequest('/rest/v1/facilities?select=facility_id,name,code&order=name.asc');
+$areaFloors = usersSupabaseRequest('/rest/v1/facility_floors?select=floor_id,facility_id,name&order=name.asc');
+$areaRooms = usersSupabaseRequest('/rest/v1/facility_rooms?select=room_id,floor_id,name,code&order=name.asc');
+if ($areaFacilities['success'] && is_array($areaFacilities['data'])) {
+    $facilityOfFloor = [];
+    if ($areaFloors['success'] && is_array($areaFloors['data'])) {
+        foreach ($areaFloors['data'] as $fl) $facilityOfFloor[(string) $fl['floor_id']] = (string) $fl['facility_id'];
+    }
+    $roomsOfFacility = [];
+    if ($areaRooms['success'] && is_array($areaRooms['data'])) {
+        foreach ($areaRooms['data'] as $rm) {
+            $fid = $facilityOfFloor[(string) ($rm['floor_id'] ?? '')] ?? '';
+            if ($fid !== '') $roomsOfFacility[$fid][] = ['id' => (string) $rm['room_id'], 'name' => (string) $rm['name'], 'code' => (string) ($rm['code'] ?? '')];
+        }
+    }
+    foreach ($areaFacilities['data'] as $fa) {
+        $fid = (string) $fa['facility_id'];
+        $areaTree[] = ['id' => $fid, 'name' => (string) $fa['name'], 'code' => (string) ($fa['code'] ?? ''), 'rooms' => $roomsOfFacility[$fid] ?? []];
+    }
+}
 
 $users = [];
 $pageError = '';
@@ -793,6 +912,20 @@ renderHead('User & Role Management', 'Users.css');
             </select>
         </div>
 
+        <div class="modal-field" id="newAdminLevelField" style="display:none;">
+            <label for="newAdminLevel">Admin Level *</label>
+            <select id="newAdminLevel">
+                <option value="super">Super Admin – sees everything</option>
+                <option value="basic">Basic Admin – assigned areas only</option>
+            </select>
+        </div>
+
+        <div class="modal-field" id="newAdminAreasField" style="display:none;">
+            <label>Assigned areas *</label>
+            <div id="newAdminAreas" style="max-height:220px;overflow:auto;border:1px solid #d8e4ef;border-radius:9px;padding:8px;"></div>
+            <small>A facility covers all of its rooms. A room covers only that room.</small>
+        </div>
+
         <div class="modal-field specialization-field" id="newSpecializationCategoryField" style="display:none;">
             <label for="newSpecializationCategory">Specialization Category *</label>
             <select id="newSpecializationCategory">
@@ -852,6 +985,20 @@ renderHead('User & Role Management', 'Users.css');
                 <option value="regular">Regular User</option>
                 <option value="maintenance">Maintenance Personnel</option>
             </select>
+        </div>
+
+        <div class="modal-field" id="editAdminLevelField" style="display:none;">
+            <label for="editAdminLevel">Admin Level *</label>
+            <select id="editAdminLevel">
+                <option value="super">Super Admin – sees everything</option>
+                <option value="basic">Basic Admin – assigned areas only</option>
+            </select>
+        </div>
+
+        <div class="modal-field" id="editAdminAreasField" style="display:none;">
+            <label>Assigned areas *</label>
+            <div id="editAdminAreas" style="max-height:220px;overflow:auto;border:1px solid #d8e4ef;border-radius:9px;padding:8px;"></div>
+            <small>A facility covers all of its rooms. A room covers only that room.</small>
         </div>
 
         <div class="modal-field specialization-field" id="editSpecializationCategoryField" style="display:none;">
@@ -1196,6 +1343,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 role,
                 specialization_category: document.getElementById('newSpecializationCategory').value,
                 specialization_type: document.getElementById('newSpecializationType').value,
+                admin_level: document.getElementById('newAdminLevel').value,
+                admin_areas: JSON.stringify(checkedAreas(document.getElementById('newAdminAreas'))),
                 status
             });
 
@@ -1297,6 +1446,74 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     /* EDIT USER */
+    /* ---- Admin level and area picker ---- */
+    const AREA_TREE = <?= json_encode($areaTree, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+
+    function buildAreaChecks(container, selectedFacilities, selectedRooms) {
+        container.innerHTML = '';
+        if (!AREA_TREE.length) {
+            container.textContent = 'No facilities are registered yet.';
+            return;
+        }
+        AREA_TREE.forEach(function (facility) {
+            const facilityLabel = document.createElement('label');
+            facilityLabel.style.cssText = 'display:flex;align-items:center;gap:8px;font-weight:700;margin-top:6px;cursor:pointer;';
+            const facilityBox = document.createElement('input');
+            facilityBox.type = 'checkbox';
+            facilityBox.value = 'f:' + facility.id;
+            facilityBox.checked = selectedFacilities.includes(facility.id);
+            facilityLabel.append(facilityBox, document.createTextNode(facility.name + (facility.code ? ' (' + facility.code + ')' : '') + ' – whole facility'));
+            container.appendChild(facilityLabel);
+
+            facility.rooms.forEach(function (room) {
+                const roomLabel = document.createElement('label');
+                roomLabel.style.cssText = 'display:flex;align-items:center;gap:8px;padding-left:24px;cursor:pointer;';
+                const roomBox = document.createElement('input');
+                roomBox.type = 'checkbox';
+                roomBox.value = 'r:' + room.id;
+                roomBox.checked = selectedRooms.includes(room.id);
+                roomLabel.append(roomBox, document.createTextNode(room.name + (room.code ? ' (' + room.code + ')' : '')));
+                container.appendChild(roomLabel);
+            });
+        });
+    }
+
+    function checkedAreas(container) {
+        return Array.from(container.querySelectorAll('input[type=checkbox]:checked')).map(function (box) { return box.value; });
+    }
+
+    function syncAdminFields(prefix) {
+        const isAdmin = document.getElementById(prefix + 'UserRole').value === 'admin';
+        const isBasic = document.getElementById(prefix + 'AdminLevel').value === 'basic';
+        document.getElementById(prefix + 'AdminLevelField').style.display = isAdmin ? '' : 'none';
+        document.getElementById(prefix + 'AdminAreasField').style.display = isAdmin && isBasic ? '' : 'none';
+    }
+
+    function openEditAdminFields(userId, role) {
+        document.getElementById('editAdminLevel').value = 'super';
+        buildAreaChecks(document.getElementById('editAdminAreas'), [], []);
+        syncAdminFields('edit');
+        if (role !== 'admin' || !userId) return;
+        fetch(window.location.pathname + '?users_api=1&action=areas&user_id=' + encodeURIComponent(userId), {
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }).then(function (r) { return r.json(); }).then(function (data) {
+            if (!data || !data.success) return;
+            if (data.admin_level === 'basic' || data.admin_level === 'super') {
+                document.getElementById('editAdminLevel').value = data.admin_level;
+            }
+            buildAreaChecks(document.getElementById('editAdminAreas'), data.facility_ids || [], data.room_ids || []);
+            syncAdminFields('edit');
+        }).catch(function () {});
+    }
+
+    ['new', 'edit'].forEach(function (prefix) {
+        document.getElementById(prefix + 'UserRole').addEventListener('change', function () { syncAdminFields(prefix); });
+        document.getElementById(prefix + 'AdminLevel').addEventListener('change', function () { syncAdminFields(prefix); });
+    });
+    buildAreaChecks(document.getElementById('newAdminAreas'), [], []);
+    syncAdminFields('new');
+
     function openEditModal(button) {
         editingRow = button.closest('tr');
 
@@ -1309,6 +1526,7 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleSpecializationFields('edit');
 
         document.getElementById('editUserStatus').value = button.dataset.userStatus || 'Active';
+        openEditAdminFields(button.dataset.userId || '', button.dataset.userRole || '');
 
         editModal.style.display = 'flex';
     }
@@ -1369,6 +1587,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 role,
                 specialization_category: document.getElementById('editSpecializationCategory').value,
                 specialization_type: document.getElementById('editSpecializationType').value,
+                admin_level: document.getElementById('editAdminLevel').value,
+                admin_areas: JSON.stringify(checkedAreas(document.getElementById('editAdminAreas'))),
                 status
             });
 

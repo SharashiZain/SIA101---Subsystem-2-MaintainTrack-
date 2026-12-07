@@ -84,8 +84,14 @@ if ($loginValue === '' || $password === '') {
     loginRedirect('Index.php');
 }
 
-if (!defined('SUPABASE_URL') || !defined('SUPABASE_ANON_KEY') || !defined('SUPABASE_SECRET_KEY')
-    || SUPABASE_URL === '' || SUPABASE_ANON_KEY === '' || SUPABASE_SECRET_KEY === '') {
+/* Report exactly which setting is missing in the server log, but show users only a general message. */
+$missingConfig = [];
+if (!defined('SUPABASE_URL') || SUPABASE_URL === '') $missingConfig[] = 'MAINTAINTRACK_SUPABASE_URL';
+if (!defined('SUPABASE_ANON_KEY') || SUPABASE_ANON_KEY === '') $missingConfig[] = 'MAINTAINTRACK_SUPABASE_ANON_KEY';
+if (!defined('SUPABASE_SECRET_KEY') || SUPABASE_SECRET_KEY === '') $missingConfig[] = 'MAINTAINTRACK_SUPABASE_SECRET_KEY';
+if ($missingConfig) {
+    error_log('MaintainTrack login: missing configuration: ' . implode(', ', $missingConfig)
+        . ' (check the .env file in the project root)');
     $_SESSION['login_error'] = 'Login service is not configured. Please contact the administrator.';
     loginRedirect('Index.php');
 }
@@ -136,7 +142,7 @@ $authenticatedEmail = (string) ($auth['data']['user']['email'] ?? $email);
 
 /* Fetch the application's profile from public.users. */
 $profileUrl = $baseUrl . '/rest/v1/users?email=eq.' . rawurlencode($authenticatedEmail)
-    . '&select=user_id,auth_user_id,display_id,full_name,username,email,role,status&limit=1';
+    . '&select=user_id,auth_user_id,display_id,full_name,username,email,role,status,admin_level&limit=1';
 
 $profileResult = loginRequest($profileUrl, 'GET', $profileHeaders);
 
@@ -161,6 +167,12 @@ if (strcasecmp((string) ($profile['status'] ?? ''), 'Active') !== 0) {
 }
 
 $role = strtolower((string) ($profile['role'] ?? ''));
+/* Admins are either super (full access) or basic (their assigned areas only).
+   A missing or unrecognised level is treated as basic so the least access applies. */
+$adminLevel = $role === 'admin' ? strtolower(trim((string) ($profile['admin_level'] ?? ''))) : '';
+if ($role === 'admin' && !in_array($adminLevel, ['super', 'basic'], true)) {
+    $adminLevel = 'basic';
+}
 $dashboardMap = [
     'admin' => 'pages/admin/admin_dashboard.php',
     'maintenance' => 'pages/maintenance/maintenance_dashboard.php',
@@ -207,6 +219,7 @@ $_SESSION['auth_user_id'] = $authUserId;
 $_SESSION['full_name'] = (string) ($profile['full_name'] ?? '');
 $_SESSION['email'] = $authenticatedEmail;
 $_SESSION['role'] = $role;
+$_SESSION['admin_level'] = $adminLevel;
 $_SESSION['supabase_access_token'] = (string) $auth['data']['access_token'];
 $_SESSION['supabase_refresh_token'] = (string) ($auth['data']['refresh_token'] ?? '');
 unset($_SESSION['login_error']);

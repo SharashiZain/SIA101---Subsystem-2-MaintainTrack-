@@ -1,10 +1,16 @@
 <?php
 declare(strict_types=1);
 
-function maintaintrack_env(string $name, string $default = ''): string
-{
-    $process = getenv($name);
-    if ($process !== false && trim($process) !== '') return trim($process);
+/*
+ * Single shared loader for MaintainTrack settings.
+ * Order: real environment variable -> MaintainTrack.env (one folder above the project)
+ *        -> .env (project root). Surrounding quotes are removed from values.
+ * Guarded so that loading this file twice can never cause a "Cannot redeclare" fatal error.
+ */
+if (!function_exists('maintaintrack_env')) {
+    function maintaintrack_env(string $name, string $default = ''): string
+    {
+        static $settings = null;
 
     static $settings = null;
     if ($settings === null) {
@@ -17,14 +23,24 @@ function maintaintrack_env(string $name, string $default = ''): string
             : [dirname(__DIR__) . DIRECTORY_SEPARATOR . '.env',
                dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'MaintainTrack.env'];
         foreach ($paths as $path) {
-            if (!is_readable($path)) continue;
+            if (!is_file($path) || !is_readable($path)) {
+                continue;
+            }
             $parsed = @parse_ini_file($path, false, INI_SCANNER_RAW);
             if (is_array($parsed)) {
                 $settings = $parsed;
                 break;
             }
         }
+
+        $process = getenv($name);
+        if ($process !== false && trim($process) !== '') {
+            return trim($process);
+        }
+
+        $value = trim((string) ($settings[$name] ?? ''));
+        $value = trim($value, " \t\n\r\0\x0B\"'");
+
+        return $value !== '' ? $value : $default;
     }
-    $value = trim((string) ($settings[$name] ?? ''));
-    return $value !== '' ? $value : $default;
 }
