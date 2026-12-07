@@ -1,0 +1,138 @@
+Flavor Trails PH — Transformation Prompt
+Nov 27, 2026 · @Kings
+How to use this
+Attach your project zip to a coding AI (Claude Code, Cursor, Codex), then paste Parts 1 to 7 below as one message. For a safer run, tell it to finish Phase 1, check the result, and only then continue to Phase 2.
+I read your whole zip first, so the prompt is written for the code you actually have. Three things to know:
+1.  The photo folders are missing. The README lists 27 dish photos and 2 logos under assets/imgs/, but the zip holds only index.html, the CSS, the JS, the README, pages/new.txt and two loose images. Re-zip with assets/imgs/ included, or every photo shows as a placeholder.
+2.  Two features are described but not built. The README promises an intro that plays on load, and 31 CSS lines style it, yet index.html has no intro markup and main.js has no intro code. The shopping-list drawer is the same: only its translation strings and a comment exist. The prompt asks for both to be built properly.
+3.  The two loose .jfif files are Batangas Lomi ingredient photos. One is a flat-lay of every component on grey (noodles, chicharron, quail eggs, beef, liver, fried garlic, onion, spring onion, a bowl of broth). The other is the same bowl with the ingredients floating above it on a dark background. Nothing in the site uses them. The prompt turns them into a centerpiece scene, "Anatomy of a Bowl".
+Part 1 — Role, mission and hard rules
+You are a senior creative technologist and front-end engineer. Transform the attached website, Flavor Trails PH, from a good editorial food guide into an award-level interactive experience: a cinematic atlas of Filipino regional food, with a scroll-driven journey, a map you can play with, and recipes you can cook from hands-free in a real kitchen. The result should be something people screenshot and share.
+Make bold creative decisions yourself. Do not stop to ask me questions; record every assumption in your final report.
+Hard rules
+• Static and zero-build. Plain HTML, CSS and vanilla JavaScript. No framework and no npm build step for the site itself. At most one small CDN library, pinned to an exact version, only if it clearly earns its weight, and the site must still work if it fails to load.
+• Must open by double-click. index.html has to work from file://. That means classic <script defer> files, no ES modules, and no fetch() of local files. Keep content in a .js data file, not JSON.
+• Keep every existing folder and filename. The page refers to them directly, and plate food contains a space. Never rename or overwrite an original image; write optimised copies to new folders.
+• Keep deep links working. #pochero, #bicol, #table and every other existing anchor must still land in the right place.
+• Keep the English / Filipino toggle and extend it to everything on the page, recipes included.
+• Reduced-motion parity. Every animated effect needs a still equivalent for visitors who set prefers-reduced-motion, as the README already promises.
+• No invented facts. Existing history stays verbatim (Executive Order No. 103 creating CALABARZON in 2002, Cely Kalaw naming Bicol Express, Cebu City's founding on April 27, 1565, the Hokkien roots of lomi and ngohiong). Any new factual claim must be general cooking knowledge or be flagged verify: true in the data file and listed in the report. Taste scores are labelled "editorial rating".
+Part 2 — What exists today, and what to fix first
+Read the whole project before changing anything. This is what I found.
+Files
+• index.html: about 1,150 lines, all nine dishes written by hand in HTML.
+• assets/css/styles.css: about 3,980 lines, built as stacked patch layers (v2 to v12) that override each other.
+• assets/js/main.js: about 2,190 lines in one function.
+• README.md, and pages/new.txt, a plain-text copy of the nine dish blurbs.
+• Palette: espresso #2a1e16, cocoa #4b372a, umber #7b5b43, caramel #866040, brass #cba677, sand #e6d5bc, cream #f5ebda, ivory #fbf6ec. Fonts: Cormorant Garamond and Jost.
+Already built (keep the behaviour, improve the craft)
+• Hero collage with parallax cutouts, a finder (search, region chips, Saved, Surprise me) and an interactive dish-name ticker.
+• "The Table": nine bowls on a curve, each opening a plate dialog with photo, history and recipe.
+• Three region sections of three dishes: history, recipe disclosure, servings scaler and tick-off ingredients.
+• YouTube reels that autoplay muted at half visibility, a cook mode with step timers and wake lock, a photo lightbox, copy-link, and saved dishes in localStorage.
+• A custom smooth-scroll engine, letter and word reveals, cursor ring, magnetic buttons, tilt, ripple and a print stylesheet.
+Fix these first, before adding features
+1.  The intro the README describes does not exist. .welcome CSS is dead code. Build the intro (Part 4, item 1) and remove the dead styles.
+2.  The shopping-list drawer does not exist. Only its strings are in the code. Build it (Part 4, item 8).
+3.  Content lives in three places: the HTML, a selector-to-text FIL_MAP table inside main.js, and pages/new.txt. Recipes are not translated to Filipino. Move everything to one data file (Part 5).
+4.  Remove CSS that nothing uses (check .welcome* and the old click-to-play .reel__play rules against the HTML and JS before deleting) and replace the v2 to v12 override stack with one clean cascade.
+5.  There is no dark theme, no web manifest and no service worker.
+6.  Verify that the plate, cook mode and lightbox dialogs trap focus, make the page behind them inert, and return focus to the button that opened them. Fix any that do not.
+7.  Check text contrast for every brass and caramel colour pair on cream and ivory, and adjust the tokens that fail WCAG AA.
+8.  The two loose photos are about 2 MB each. Provide a script that creates AVIF and WebP copies at several widths, and reference them with <picture>, keeping the originals as the fallback.
+9.  Rewrite the README at the end so it describes what is actually in the code.
+Part 3 — Creative direction
+The big idea is "The Trail". The site is a journey along a glowing brass route through three regions, from CALABARZON to Bicol to Central Visayas, and every interaction makes the visitor feel they are travelling and cooking, not scrolling a brochure.
+• Keep the soul. Espresso, brass and cream, Cormorant Garamond with Jost, paper grain, arched photo frames and the Roman numerals I, II, III. The current identity is warm and distinctive; raise it, do not replace it.
+• Two moods. "Day market" (ivory) and "Night kitchen" (espresso with candle-warm light). Follow prefers-color-scheme, add a manual toggle, and remember the choice.
+• Motion has meaning. The route is travelled, the bowl is assembled, steam means hot, a stamp means collected. No decorative loops that keep running off-screen. Extend the existing easing, duration and distance tokens instead of inventing new ones.
+• Signature motif. A brass trail line, and the food-cart illustration (logo/logo1.png) that rides along it.
+• Sound is optional. Off by default, synthesised with WebAudio so there are no audio files to ship: a soft sizzle, a timer chime.
+• Voice of the copy. Warm, specific and sensory. Not touristy, no clichés such as "mouth-watering journey".
+Part 4 — The experiences to build
+Build items 1 to 9 in order. Each lists what the visitor does and when it counts as done.
+1.  The Trail intro and map. A pinned, scroll-driven opening about 300vh tall, on a stylised SVG map of the Philippines (hand-drawn simplified outlines of Luzon and the Visayas, no map tiles). As the visitor scrolls, a brass line draws from CALABARZON to Bicol to Central Visayas, and the food cart rides it (use getPointAtLength or CSS offset-path). At each region a pin blooms with its numeral, name and three dish chips. Done when: it has a Skip button and responds to Esc; it is skipped on deep links, with reduced motion, and on repeat visits in the same session; the headline text paints in under one second.
+2.  The Atlas as navigation. The same map stays on screen as a compact sticky mini-map. Hovering or tapping a region raises its bowls, the current region highlights as the page scrolls, and clicking a dish opens it. Keep "The Table" (bowls on a curve) and sync it with the map. Done when: the map works fully by keyboard (arrow keys move between pins, Enter opens) and every pin has an accessible name.
+3.  Anatomy of a Bowl. Use the two loose Lomi photos. A pinned scroll scene shows the floating-ingredients photo; as the visitor scrolls, the camera eases through the layers, and each ingredient (chicharron, quail eggs, onion, spring onion, beef, liver, noodles, fried garlic, broth) gets a callout with its role in the dish. Tapping an ingredient chip dims the others. If you can cleanly key the grey background of the flat-lay to make separate cut-outs, add an "assemble the bowl" animation; if not, use hotspots over the photo. Drive it from data so other dishes can reuse it when their photos arrive. Done when: it works on touch and keyboard, loads its large images only when near the viewport, and shows a still, labelled layout under reduced motion.
+4.  Immersive dish chapters. Each dish gets its own shareable route, #/dish/bulalo, while old links like #bulalo keep working. Opening a dish morphs the bowl into a full-screen hero using the View Transitions API, with the current plate dialog as the fallback. The chapter holds the hero, history, ingredients, recipe, reel, and Previous and Next dish. It updates the page <title>, meta description and Open Graph tags. Done when: Back and Forward work, a copied link lands on the right dish, and no layout jumps occur.
+5.  Taste DNA and Compare. Each dish gets an animated five-axis radar (spice, richness, sourness, sweetness, umami), a spice meter, and active and total time. Compare mode overlays two dishes and lists their differences side by side. Done when: all ratings come from the data file, are labelled "editorial rating", and have a text alternative for screen readers.
+6.  Command palette and Pantry Match. Ctrl/Cmd+K opens a fuzzy search across dishes, regions and ingredients, with actions: cook, save, switch language, toggle theme, open the shopping list, random dish. A "What is in my kitchen?" panel lets the visitor tick pantry items and ranks the dishes by the share of ingredients they already have, listing what is missing with an "add missing to list" button. Done when: the palette is fully keyboard-operable and announces results with aria-live.
+7.  Cook Mode 2.0. Keep the large one-step-at-a-time view and wake lock, and add: a mise-en-place checklist as step zero; several named timers that keep running between steps; a WebAudio chime plus vibration when a timer ends; swipe gestures; a metric / US units toggle with correct conversion; and optional hands-free voice commands ("next", "back", "repeat", "start timer") via the Web Speech API, feature-detected, with a visible microphone state and a short privacy note. Progress survives a refresh. Done when: every control is at least 44 px, and cook mode works with the network off once the service worker is installed.
+8.  Smart shopping list. The drawer the strings promise. Adding a dish merges its ingredients with the others (coconut milk from Bicol Express and Laing is summed), groups them by aisle, scales them by servings, lets the visitor tick items while shopping, and offers copy, print and the Web Share API. A floating button shows a count badge. Done when: it persists across visits and quantities stay correct after changing servings or units.
+9.  Flavor Passport. A collectible layer: a stamp for each dish when the visitor reads, saves or cooks it, a progress ring, and region badges such as "Bicol complete" with a stamp animation. A button renders a shareable passport card to a PNG with <canvas>. Everything stays in localStorage. Done when: it adds no network calls and the card downloads correctly on phone and desktop.
+Stretch goals, if time allows
+• Installable PWA: manifest, icons, service worker that precaches the shell, data and optimised images, and an offline indicator.
+• Canvas steam and heat shimmer over the bowls, generalising the existing Lomi SVG steam, with an automatic frame-rate guard that switches it off on slow devices.
+• Ambient WebAudio sound (item in Part 3), off by default.
+• A candle-glow cursor light in Night kitchen mode.
+Polish everywhere
+• Blur-up image placeholders so photos never pop in, and a magnifier lens on close-up photos.
+• Scroll-snap on the phone bowl row, and light haptics on supported phones.
+• A skeleton state or friendly message for every empty or failed state: no saved dishes, YouTube blocked, missing photo.
+Part 5 — Architecture and data layer
+The features above need structured data, so build the data layer first. Everything on the page should be rendered from one file.
+Single source of truth: assets/js/data.js
+It defines window.FT = { regions: [...], dishes: [...] }. Migrate all nine dishes from index.html, the FIL_MAP table in main.js and pages/new.txt. Keep the existing prose word for word. Each dish carries:
+id, region, names{en,fil}, origin, blurb{en,fil}, history{en,fil}
+taste{spice,richness,sour,sweet,umami}  // 1 to 5, editorial
+activeMin, totalMin, difficulty, baseServings
+ingredients[{ qty, unit, item{en,fil}, aisle, note? }]
+steps[{ text{en,fil}, timerSec? }]       // timers as numbers, not parsed from text
+media{ plate, close, cutout, videoId }
+map{ x, y }                              // pin position on the SVG map
+anatomy[{ name, role{en,fil}, hotspot }] // Lomi first
+sources[], verify:boolean, reviewed:boolean
+Translate the recipe steps and ingredients into Filipino, and mark those strings reviewed: false so a native speaker can check them.
+File layout
+index.html                  (shell, <noscript> dish list, JSON-LD Recipe data)
+assets/css/   tokens.css  base.css  layout.css  components.css  features.css  themes.css
+assets/js/    data.js  core/{state,i18n,motion,router,a11y}.js  ui/{trail,atlas,anatomy,dish,taste,palette,cook,list,passport}.js  app.js
+sw.js  manifest.webmanifest
+tools/        optimize-images.mjs  build-sw.mjs  check.mjs   (helpers, never required to run the site)
+Rules for the code
+• Load scripts as classic defer files in dependency order. Modules talk through one tiny store with subscribe and publish, and through custom events, not through globals.
+• Keep the existing localStorage keys (flavortrails:saved, :lang, :checks) so returning visitors keep their saved dishes. Add a version field and a small migration step for anything new.
+• Organise the CSS with @layer reset, tokens, base, layout, components, features, themes, utilities;. Colours, spacing, type and motion are tokens. Themes switch with data-theme and color-scheme.
+• Add JSON-LD Recipe markup for each dish and WebSite markup for the page, generated from the data.
+• Keep a useful <noscript> fallback: the nine dishes as a list with links and a one-line description each.
+• Put heavy features (Anatomy images, passport card, voice, audio) behind lazy loading so first-load JavaScript stays small.
+• Comment non-obvious code and add JSDoc to public functions. No dead code and no leftover console.log.
+Part 6 — Quality bars and how to verify
+Targets
+Area
+Bar
+Lighthouse (mobile, local static server)
+Performance 95+, Accessibility 100, Best Practices 95+, SEO 100
+Core Web Vitals
+LCP under 2.0 s on throttled 4G, CLS under 0.05, INP under 200 ms
+First-load JavaScript
+Under 150 KB gzipped; heavy features load on first use
+Scrolling
+60 fps on a mid-range phone; animate only transform and opacity; one shared requestAnimationFrame loop; pause everything that is off-screen
+Accessibility
+WCAG 2.2 AA: contrast, visible focus, keyboard parity for every feature, touch targets of 44 px or more, aria-live for status messages, no audio that starts by itself
+Browsers
+Latest two versions of Chrome, Edge, Firefox and Safari; View Transitions, scroll-driven animation, wake lock and speech recognition are feature-detected with working fallbacks
+Screens
+360, 768, 1280 and 1920 px wide, touch and mouse, phone in landscape
+Privacy
+No tracking and no data leaves the browser; YouTube stays on youtube-nocookie and loads only near the viewport; the microphone is opt-in
+Verify it yourself. Do not just claim it.
+1.  Serve the folder with python -m http.server 8000 and drive it in headless Chromium (Playwright).
+2.  Take screenshots of every major section at the four widths and look at them. Fix overlaps, clipped text and janky transitions.
+3.  Run Lighthouse and axe, and report the real numbers.
+4.  Click through every feature in Part 4 with mouse, touch emulation and keyboard only.
+5.  Repeat with prefers-reduced-motion, with JavaScript disabled, with the network offline (after the service worker installs), and by opening index.html directly from disk.
+6.  Run tools/check.mjs: no console errors, every image path resolves, every dish has English and Filipino text, every internal anchor exists.
+Fix what fails, then run it again.
+Part 7 — Phases and delivery
+Work in phases. After each one the site must run, so I can review it before you continue.
+1.  Phase 0, audit and plan. Confirm the snapshot in Part 2 against the code. Write TRANSFORMATION_PLAN.md with your design decisions (map approach, how you key the Lomi cut-outs, anything you cut and why).
+2.  Phase 1, foundation. The data layer, the clean CSS cascade, translations, the router, dialog accessibility, the image script, and every fix from Part 2. At the end the site must look and behave at least as well as it does today.
+3.  Phase 2, signature experiences. Part 4 items 1 to 4 first (intro and map, Atlas, Anatomy, dish chapters), then items 5 to 9.
+4.  Phase 3, polish. Night kitchen theme, sound, PWA, performance and accessibility passes, full verification from Part 6, and the README rewrite.
+Deliver
+• The complete project tree, ready to zip. Give every changed file in full, with no "rest unchanged" placeholders, and list the new files.
+• A rewritten README.md: features, folder structure, how to run, how to regenerate images, keyboard shortcuts, accessibility notes and image credits.
+• A final report of one page or less: what is new, the real measured scores, the assumptions you made, a "Needs fact-check" list (every verify: true item), a "Needs native-speaker review" list (every Filipino string with reviewed: false), and any known limits.
+The standard. When someone opens index.html, within five seconds they should feel they are somewhere, not reading a page. Ship nothing you would not be proud to demo.

@@ -3,6 +3,7 @@ require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
 require_once __DIR__ . '/../../includes/PriorityScore.php';
 require_once __DIR__ . '/../../includes/DuplicateReport.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
@@ -136,7 +137,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['admin_request_action'] ?? 
     $description = reportUppercase((string)($_POST['description'] ?? ''));
     $date = trim((string)($_POST['date_reported'] ?? date('Y-m-d')));
 
-    if ($concern === '' || !in_array($equipmentCategory, ['Electrical','Non-Electrical'], true) || !$facilityId || !$floorId || !$roomId || $description === '' || $date === '') {
+    if ($facilityId !== '' && $roomId !== '' && !mtAdminMayUseLocation($facilityId, $roomId)) {
+        $formError = 'You can only create requests for locations in your assigned areas.';
+    } elseif ($concern === '' || !in_array($equipmentCategory, ['Electrical','Non-Electrical'], true) || !$facilityId || !$floorId || !$roomId || $description === '' || $date === '') {
         $formError = 'Please complete all required fields.';
     }
 
@@ -271,6 +274,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['admin_request_act
     $requestId = trim((string)($_POST['request_id'] ?? ''));
     if ($requestId === '') {
         $_SESSION['admin_request_success'] = 'Unable to process request: missing request ID.';
+    } elseif (!mtAdminMayAccessRequest($requestId)) {
+        // A basic admin may only change or delete requests inside their own assigned areas.
+        $_SESSION['admin_request_success'] = 'This request is outside your assigned areas.';
+    } elseif ($action === 'update_request' && !mtAdminMayUseLocation(trim((string)($_POST['edit_facility_id'] ?? '')), trim((string)($_POST['edit_room_id'] ?? '')))) {
+        $_SESSION['admin_request_success'] = 'You can only move requests to locations in your assigned areas.';
     } elseif ($action === 'update_request') {
         $concern = trim((string)($_POST['edit_concern'] ?? ''));
         $description = trim((string)($_POST['edit_description'] ?? ''));
@@ -317,7 +325,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['admin_request_act
 /* Load lookup tables first so the request list can show readable names. */
 $requestsResult = requestPageSupabase(
     'GET',
-    'maintenance_requests?select=request_id,display_id,concern,description,category,status,priority,rejection_reason,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,image_path,date_reported,created_at&order=date_reported.desc.nullslast,created_at.desc'
+    'maintenance_requests?select=request_id,display_id,concern,description,category,status,priority,rejection_reason,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,image_path,date_reported,created_at&order=date_reported.desc.nullslast,created_at.desc' . mtAreaRequestFilter()
 );
 $facilitiesResult = requestPageSupabase('GET', 'facilities?select=facility_id,name');
 $floorsResult = requestPageSupabase('GET', 'facility_floors?select=floor_id,facility_id,name,code');

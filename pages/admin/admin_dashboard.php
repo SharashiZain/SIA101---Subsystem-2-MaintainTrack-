@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
 if (session_status() === PHP_SESSION_NONE) session_start();
 
 function adminDashApi(string $method, string $endpoint, ?array $payload = null, array $extraHeaders = []): array {
@@ -60,10 +61,10 @@ if ($sessionUsername === '') {
         $_SESSION['user_id'] = $currentAdmin['user_id'] ?? ($_SESSION['user_id'] ?? null);
         $_SESSION['username'] = $currentAdmin['username'] ?? $sessionUsername;
         $_SESSION['full_name'] = $currentAdmin['full_name'] ?? '';
-        $reqResult = adminDashApi('GET', 'maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,date_reported,created_at&order=created_at.desc.nullslast&limit=1000');
+        $reqResult = adminDashApi('GET', 'maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,date_reported,created_at&order=created_at.desc.nullslast&limit=1000' . mtAreaRequestFilter());
         if (!$reqResult['success']) {
             // Retry without optional category columns in case the project schema has not added them yet.
-            $reqResult = adminDashApi('GET', 'maintenance_requests?select=request_id,display_id,concern,description,status,priority,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,date_reported,created_at&order=created_at.desc.nullslast&limit=1000');
+            $reqResult = adminDashApi('GET', 'maintenance_requests?select=request_id,display_id,concern,description,status,priority,facility_id,floor_id,room_id,equipment_id,reported_by,assigned_to,date_reported,created_at&order=created_at.desc.nullslast&limit=1000' . mtAreaRequestFilter());
         }
         if (!$reqResult['success']) $pageError = 'Unable to load maintenance requests. '.(string)($reqResult['error'] ?? 'Check the maintenance_requests table.');
         else $requests = is_array($reqResult['data']) ? $reqResult['data'] : [];

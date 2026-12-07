@@ -8,6 +8,7 @@ ob_start();
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
 require_once __DIR__ . '/../../includes/request_category.php';
 require_once __DIR__ . '/../../includes/PriorityScore.php';
 
@@ -145,14 +146,15 @@ function assignmentConditionHandoffToken(string $entity, string $assetId, string
 }
 
 function assignmentLifecycleConditionUrl(string $equipmentId, string $facilityId, string $requestId, string $requestReference, string $generation): string {
-function assignmentLifecycleConditionUrl(string $equipmentId, string $facilityId, string $requestId, string $requestReference, string $generation): string {
     $base = assignmentLifecycleAppUrl();
     if ($base === '') return '';
     if ($equipmentId !== '' && ctype_digit($equipmentId)) {
         $entity = 'equipment'; $assetId = $equipmentId;
     } elseif ($facilityId !== '' && ctype_digit($facilityId)) {
         $entity = 'facility'; $assetId = $facilityId;
-    } else return '';
+    } else {
+        return '';
+    }
     $token = assignmentConditionHandoffToken($entity, $assetId, $requestId, $requestReference, $generation);
     return $token !== '' ? $base . '/main/maintaintrack_condition.php?token=' . rawurlencode($token) : '';
 }
@@ -172,27 +174,21 @@ function assignmentAcceptConditionReceipt(): void {
         || !assignmentUuid((string)($claims['admin_user_id'] ?? ''))
         || !assignmentUuid((string)($claims['assessment_reference'] ?? ''))
         || !assignmentUuid((string)($claims['link_generation'] ?? ''))
-        || !assignmentUuid((string)($claims['assessment_reference'] ?? ''))
-        || !assignmentUuid((string)($claims['link_generation'] ?? ''))
-        || !in_array(($claims['entity'] ?? ''), ['equipment','facility'], true)
+        || !in_array(($claims['entity'] ?? ''), ['equipment', 'facility'], true)
         || !ctype_digit((string)($claims['asset_id'] ?? ''))
         || (string)$claims['admin_user_id'] !== (string)($_SESSION['user_id'] ?? '')
         || !assignmentIsAdmin()) return;
-    $saved = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_assessment','POST',[
-        'p_request'=>$claims['request_id'], 'p_admin'=>$claims['admin_user_id'],
-        'p_entity'=>$claims['entity'], 'p_asset'=>$claims['asset_id'],
-        'p_link_generation'=>$claims['link_generation'], 'p_assessment'=>$claims['assessment_reference'],
+
+    $saved = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_assessment', 'POST', [
+        'p_request'         => $claims['request_id'],
+        'p_admin'           => $claims['admin_user_id'],
+        'p_entity'          => $claims['entity'],
+        'p_asset'           => $claims['asset_id'],
+        'p_link_generation' => $claims['link_generation'],
+        'p_assessment'      => $claims['assessment_reference'],
     ]);
     if (!$saved['success'] || $saved['data'] !== true) {
-        $_SESSION['assignment_asset_review_error']='The assessment could not be linked. Open a new assessment from this request.';
-    }
-    $saved = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_assessment','POST',[
-        'p_request'=>$claims['request_id'], 'p_admin'=>$claims['admin_user_id'],
-        'p_entity'=>$claims['entity'], 'p_asset'=>$claims['asset_id'],
-        'p_link_generation'=>$claims['link_generation'], 'p_assessment'=>$claims['assessment_reference'],
-    ]);
-    if (!$saved['success'] || $saved['data'] !== true) {
-        $_SESSION['assignment_asset_review_error']='The assessment could not be linked. Open a new assessment from this request.';
+        $_SESSION['assignment_asset_review_error'] = 'The assessment could not be linked. Open a new assessment from this request.';
     }
     header('Location: ' . strtok((string)($_SERVER['REQUEST_URI'] ?? ''), '?'), true, 303);
     exit;
@@ -201,62 +197,44 @@ function assignmentAcceptConditionReceipt(): void {
 assignmentAcceptConditionReceipt();
 
 $_SESSION['assignment_asset_review_csrf'] ??= bin2hex(random_bytes(32));
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['confirm_report_asset'])) {
-    if (!assignmentIsAdmin() || !hash_equals($_SESSION['assignment_asset_review_csrf'],(string)($_POST['csrf']??''))) {
-        assignmentJson(['success'=>false,'message'=>'Unauthorized. Reload Assignments and try again.'],403);
-    }
-    $reviewId = (string)($_POST['request_id']??'');
-    $reviewFacility = trim((string)($_POST['review_facility']??''));
-    $reviewEquipment = trim((string)($_POST['review_equipment']??''));
-    if (!assignmentUuid($reviewId) || !ctype_digit($reviewFacility) || ($reviewEquipment!=='' && !ctype_digit($reviewEquipment))) {
-        $_SESSION['assignment_asset_review_error']='Select a saved LifeCycleTrack facility and optional equipment.';
-    } else {
-        $review = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_asset','POST',[
-            'p_request'=>$reviewId, 'p_admin'=>$_SESSION['user_id'], 'p_facility'=>$reviewFacility,
-            'p_equipment'=>$reviewEquipment!==''?$reviewEquipment:null,
-        ]);
-        if (!$review['success']) $_SESSION['assignment_asset_review_error']=$review['error']??'The asset could not be confirmed.';
-    }
-    header('Location: ' . strtok((string)$_SERVER['REQUEST_URI'],'?'), true, 303);
-    exit;
-}
 
-$_SESSION['assignment_asset_review_csrf'] ??= bin2hex(random_bytes(32));
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['confirm_report_asset'])) {
-    if (!assignmentIsAdmin() || !hash_equals($_SESSION['assignment_asset_review_csrf'],(string)($_POST['csrf']??''))) {
-        assignmentJson(['success'=>false,'message'=>'Unauthorized. Reload Assignments and try again.'],403);
+    if (!assignmentIsAdmin() || !hash_equals($_SESSION['assignment_asset_review_csrf'], (string)($_POST['csrf'] ?? ''))) {
+        assignmentJson(['success' => false, 'message' => 'Unauthorized. Reload Assignments and try again.'], 403);
     }
-    $reviewId = (string)($_POST['request_id']??'');
-    $reviewFacility = trim((string)($_POST['review_facility']??''));
-    $reviewEquipment = trim((string)($_POST['review_equipment']??''));
-    if (!assignmentUuid($reviewId) || !ctype_digit($reviewFacility) || ($reviewEquipment!=='' && !ctype_digit($reviewEquipment))) {
-        $_SESSION['assignment_asset_review_error']='Select a saved LifeCycleTrack facility and optional equipment.';
+    $reviewId        = (string)($_POST['request_id'] ?? '');
+    $reviewFacility  = trim((string)($_POST['review_facility'] ?? ''));
+    $reviewEquipment = trim((string)($_POST['review_equipment'] ?? ''));
+    if (!assignmentUuid($reviewId) || !ctype_digit($reviewFacility) || ($reviewEquipment !== '' && !ctype_digit($reviewEquipment))) {
+        $_SESSION['assignment_asset_review_error'] = 'Select a saved LifeCycleTrack facility and optional equipment.';
     } else {
-        $review = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_asset','POST',[
-            'p_request'=>$reviewId, 'p_admin'=>$_SESSION['user_id'], 'p_facility'=>$reviewFacility,
-            'p_equipment'=>$reviewEquipment!==''?$reviewEquipment:null,
+        $review = assignmentSupabase('/rest/v1/rpc/maintain_confirm_report_asset', 'POST', [
+            'p_request'   => $reviewId,
+            'p_admin'     => $_SESSION['user_id'],
+            'p_facility'  => $reviewFacility,
+            'p_equipment' => $reviewEquipment !== '' ? $reviewEquipment : null,
         ]);
         if (!$review['success'] || $review['data'] !== true) {
-            $_SESSION['assignment_asset_review_error']=$review['error']??'The asset could not be confirmed.';
+            $_SESSION['assignment_asset_review_error'] = $review['error'] ?? 'The asset could not be confirmed.';
         }
     }
-    header('Location: ' . strtok((string)$_SERVER['REQUEST_URI'],'?'), true, 303);
+    header('Location: ' . strtok((string)$_SERVER['REQUEST_URI'], '?'), true, 303);
     exit;
 }
 
 // JSON API for assignment action. The secret key is used only by this server-side PHP file.
 if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
-    if (!assignmentIsAdmin()) assignmentJson(['success' => false, 'message' => 'Unauthorized. Sign in using an Admin account.'], 403);
+    if (!assignmentIsAdmin()) {
+        assignmentJson(['success' => false, 'message' => 'Unauthorized. Sign in using an Admin account.'], 403);
+    }
 
     $action = (string) ($_POST['action'] ?? $_GET['action'] ?? 'list');
 
     if ($action === 'assign') {
-        if ($_SERVER['REQUEST_METHOD']!=='POST' || !hash_equals($_SESSION['assignment_asset_review_csrf'],(string)($_POST['csrf']??''))) {
-            assignmentJson(['success'=>false,'message'=>'Reload Assignments to continue.'],403);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($_SESSION['assignment_asset_review_csrf'], (string)($_POST['csrf'] ?? ''))) {
+            assignmentJson(['success' => false, 'message' => 'Reload Assignments to continue.'], 403);
         }
-        if ($_SERVER['REQUEST_METHOD']!=='POST' || !hash_equals($_SESSION['assignment_asset_review_csrf'],(string)($_POST['csrf']??''))) {
-            assignmentJson(['success'=>false,'message'=>'Reload Assignments to continue.'],403);
-        }
+
         $requestId = trim((string) ($_POST['request_id'] ?? ''));
         $notes     = trim((string) ($_POST['notes'] ?? ''));
         $allowAny  = (string) ($_POST['allow_any'] ?? '') === '1';
@@ -273,14 +251,16 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             assignmentJson(['success' => false, 'message' => 'Choose at least one valid maintenance personnel (up to 20).'], 422);
         }
         foreach ($staffIds as $sid) {
-            if (!assignmentUuid($sid)) assignmentJson(['success' => false, 'message' => 'Invalid personnel ID.'], 422);
+            if (!assignmentUuid($sid)) {
+                assignmentJson(['success' => false, 'message' => 'Invalid personnel ID.'], 422);
+            }
         }
 
         // One lookup for all selected people. Every one must be an active maintenance account.
-        $inList = implode(',', array_map(fn($id) => '"' . $id . '"', $staffIds));
+        $inList      = implode(',', array_map(fn($id) => '"' . $id . '"', $staffIds));
         $staffLookup = assignmentSupabase('/rest/v1/users?user_id=in.(' . $inList . ')&select=user_id,full_name,email,role,status,specialization_category,specialization_type');
-        $people = is_array($staffLookup['data'] ?? null) ? $staffLookup['data'] : [];
-        $byId = [];
+        $people      = is_array($staffLookup['data'] ?? null) ? $staffLookup['data'] : [];
+        $byId        = [];
         foreach ($people as $p) $byId[(string) ($p['user_id'] ?? '')] = $p;
 
         $selected = [];
@@ -292,11 +272,17 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             $selected[] = $p;
         }
 
-        $requestLookup = assignmentSupabase('/rest/v1/maintenance_requests?request_id=eq.' . rawurlencode($requestId) . '&select=request_id,display_id,concern,status,assigned_to,approval_status,category,equipment_category,external_equipment_id,external_facility_id,asset_review_required,lifecycle_assessment_reference&limit=1');
-        $requestLookup = assignmentSupabase('/rest/v1/maintenance_requests?request_id=eq.' . rawurlencode($requestId) . '&select=request_id,display_id,concern,status,assigned_to,approval_status,category,equipment_category,external_equipment_id,external_facility_id,asset_review_required,lifecycle_assessment_reference&limit=1');
-        $request = is_array($requestLookup['data'] ?? null) ? ($requestLookup['data'][0] ?? null) : null;
-        if (!$requestLookup['success'] || !$request) assignmentJson(['success' => false, 'message' => 'Request not found. Refresh the page and try again.'], 404);
-        if (!assignmentStatusOpen((string) ($request['status'] ?? ''))) assignmentJson(['success' => false, 'message' => 'Completed or closed requests cannot be assigned.'], 409);
+        $requestLookup = assignmentSupabase('/rest/v1/maintenance_requests?request_id=eq.' . rawurlencode($requestId) . '&select=request_id,display_id,concern,status,assigned_to,approval_status,category,equipment_category,external_equipment_id,external_facility_id,asset_review_required,lifecycle_assessment_reference,facility_id,room_id&limit=1');
+        $request       = is_array($requestLookup['data'] ?? null) ? ($requestLookup['data'][0] ?? null) : null;
+        if (!$requestLookup['success'] || !$request) {
+            assignmentJson(['success' => false, 'message' => 'Request not found. Refresh the page and try again.'], 404);
+        }
+        if (!mtAdminMayAccessRequest((string) $requestId)) {
+            assignmentJson(['success' => false, 'message' => 'This request is outside your assigned areas.'], 403);
+        }
+        if (!assignmentStatusOpen((string) ($request['status'] ?? ''))) {
+            assignmentJson(['success' => false, 'message' => 'Completed or closed requests cannot be assigned.'], 409);
+        }
 
         // A request must be approved by the secretary before it can be assigned to anyone.
         if (strtolower(trim((string) ($request['approval_status'] ?? ''))) !== 'approved') {
@@ -304,17 +290,14 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
         }
 
         $externalEquipmentId = trim((string)($request['external_equipment_id'] ?? ''));
-        $externalFacilityId = trim((string)($request['external_facility_id'] ?? ''));
+        $externalFacilityId  = trim((string)($request['external_facility_id'] ?? ''));
+
         if (!empty($request['asset_review_required'])) {
-            assignmentJson(['success'=>false,'message'=>'Confirm the reported asset before assigning this request.'],409);
-        }
-        if (!empty($request['asset_review_required'])) {
-            assignmentJson(['success'=>false,'message'=>'Confirm the reported asset before assigning this request.'],409);
+            assignmentJson(['success' => false, 'message' => 'Confirm the reported asset before assigning this request.'], 409);
         }
         if ($externalEquipmentId !== '' || $externalFacilityId !== '') {
             if (empty($request['lifecycle_assessment_reference'])) {
-            if (empty($request['lifecycle_assessment_reference'])) {
-                assignmentJson(['success'=>false,'message'=>'Update and save the linked LifeCycleTrack condition first. Return to Assignments from the assessment page before assigning this request.'], 409);
+                assignmentJson(['success' => false, 'message' => 'Update and save the linked LifeCycleTrack condition first. Return to Assignments from the assessment page before assigning this request.'], 409);
             }
         }
 
@@ -330,12 +313,14 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
 
         // Skip anyone who is already on this request, so nobody is added twice.
         $existing = assignmentSupabase('/rest/v1/assignments?request_id=eq.' . rawurlencode($requestId) . '&select=assigned_to');
-        $already = [];
+        $already  = [];
         if ($existing['success'] && is_array($existing['data'])) {
             foreach ($existing['data'] as $row) $already[(string) ($row['assigned_to'] ?? '')] = true;
         }
         $newPeople = array_values(array_filter($selected, fn($p) => !isset($already[(string) $p['user_id']])));
-        if (!$newPeople) assignmentJson(['success' => false, 'message' => 'All selected personnel are already assigned to this request.'], 409);
+        if (!$newPeople) {
+            assignmentJson(['success' => false, 'message' => 'All selected personnel are already assigned to this request.'], 409);
+        }
 
         $actorId = (string) ($_SESSION['user_id'] ?? '');
         $actor   = assignmentUuid($actorId) ? $actorId : null;
@@ -344,20 +329,21 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
         }
 
         $schedule = [];
-        foreach (['scheduled_start'=>'p_start','scheduled_end'=>'p_end'] as $field=>$parameter) {
-            $value=trim((string)($_POST[$field]??''));
-            $date=$value!=='' ? DateTimeImmutable::createFromFormat('!Y-m-d\TH:i',$value,new DateTimeZone('Asia/Manila')) : null;
-            if ($value!=='' && (!$date || $date->format('Y-m-d\TH:i')!==$value)) {
-                assignmentJson(['success'=>false,'message'=>'Enter valid schedule dates.'],422);
+        foreach (['scheduled_start' => 'p_start', 'scheduled_end' => 'p_end'] as $field => $parameter) {
+            $value = trim((string)($_POST[$field] ?? ''));
+            $date  = $value !== '' ? DateTimeImmutable::createFromFormat('!Y-m-d\TH:i', $value, new DateTimeZone('Asia/Manila')) : null;
+            if ($value !== '' && (!$date || $date->format('Y-m-d\TH:i') !== $value)) {
+                assignmentJson(['success' => false, 'message' => 'Enter valid schedule dates.'], 422);
             }
-            $schedule[$parameter]=$date?->format(DATE_ATOM);
+            $schedule[$parameter] = $date?->format(DATE_ATOM);
         }
+
         $assign = assignmentSupabase('/rest/v1/rpc/maintain_schedule_and_assign', 'POST', [
             'p_request_id' => $requestId,
-            'p_staff_ids' => array_map(fn($p) => (string) $p['user_id'], $newPeople),
+            'p_staff_ids'  => array_map(fn($p) => (string) $p['user_id'], $newPeople),
             'p_assigned_by' => $actor,
-            'p_notes' => $notes !== '' ? $notes : null,
-        ]+$schedule);
+            'p_notes'      => $notes !== '' ? $notes : null,
+        ] + $schedule);
         $assignData = $assign['data'] ?? null;
         if (!$assign['success'] || !is_array($assignData) || ($assignData['assigned'] ?? false) !== true) {
             assignmentJson([
@@ -365,6 +351,7 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
                 'message' => 'Could not assign the request. ' . (string) ($assign['error'] ?? 'Supabase did not confirm the assignment.'),
             ], 502);
         }
+
         $actualAssignedIds = is_array($assignData['assigned_ids'] ?? null)
             ? array_map('strval', $assignData['assigned_ids'])
             : array_map(fn($p) => (string) $p['user_id'], $newPeople);
@@ -377,11 +364,11 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
             $actualAssigned
         ));
         $savedRequest = [
-            'request_id' => $requestId,
-            'display_id' => $request['display_id'] ?? '',
-            'concern' => $request['concern'] ?? '',
-            'status' => 'Assigned',
-            'assigned_to' => (string) ($assignData['assigned_to'] ?? ''),
+            'request_id'    => $requestId,
+            'display_id'    => $request['display_id'] ?? '',
+            'concern'       => $request['concern'] ?? '',
+            'status'        => 'Assigned',
+            'assigned_to'   => (string) ($assignData['assigned_to'] ?? ''),
             'date_assigned' => gmdate('c'),
         ];
 
@@ -398,7 +385,7 @@ if (isset($_GET['assignment_api']) || isset($_POST['assignment_api'])) {
 
 $staff = [];
 $unassigned = [];
-$pageError = (string)($_SESSION['assignment_asset_review_error']??'');
+$pageError = (string)($_SESSION['assignment_asset_review_error'] ?? '');
 unset($_SESSION['assignment_asset_review_error']);
 $reviewFacilities = [];
 
@@ -410,18 +397,18 @@ if (!assignmentIsAdmin()) {
 
     // Show only secretary-approved, genuinely unassigned requests.
     // Rejected requests are excluded from the assignment queue.
-        $requestsResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,assigned_to,approval_status,date_reported,created_at,facility_id,specific_area,equipment_id,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name&approval_status=eq.Approved&assigned_to=is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc');
+    $requestsResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,description,status,priority,category,equipment_category,assigned_to,approval_status,date_reported,created_at,facility_id,specific_area,equipment_id,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_review_required,lifecycle_assessment_reference,asset_link_generation&approval_status=eq.Approved&assigned_to=is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc' . mtAreaRequestFilter());
 
     if (!$usersResult['success']) {
         $pageError = 'Could not load maintenance personnel: ' . (string) $usersResult['error'];
     } elseif (!$requestsResult['success']) {
         $pageError = 'Could not load unassigned requests: ' . (string) $requestsResult['error'];
     } else {
-        $staffRows = is_array($usersResult['data']) ? $usersResult['data'] : [];
+        $staffRows   = is_array($usersResult['data']) ? $usersResult['data'] : [];
         $requestRows = is_array($requestsResult['data']) ? $requestsResult['data'] : [];
 
         // Open requests that already have a lead worker. Rejected requests are not active work.
-        $tasksResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,status,assigned_to,date_reported,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_link_generation&assigned_to=not.is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc');
+        $tasksResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,display_id,concern,status,assigned_to,date_reported,external_facility_id,external_facility_name,external_equipment_id,external_equipment_name,asset_link_generation&assigned_to=not.is.null&status=not.in.(Completed,Rejected)&order=date_reported.asc' . mtAreaRequestFilter());
         $openRequests = [];
         if ($tasksResult['success'] && is_array($tasksResult['data'])) {
             foreach ($tasksResult['data'] as $task) {
@@ -430,7 +417,7 @@ if (!assignmentIsAdmin()) {
         }
 
         // Every worker on a request (lead and extras) comes from the assignments table.
-        $pairs = [];
+        $pairs      = [];
         $assignRows = assignmentSupabase('/rest/v1/assignments?select=request_id,assigned_to&order=assigned_at.asc');
         if ($assignRows['success'] && is_array($assignRows['data'])) {
             foreach ($assignRows['data'] as $ar) {
@@ -443,7 +430,7 @@ if (!assignmentIsAdmin()) {
         }
 
         $tasksByStaff = [];
-        $seen = [];
+        $seen         = [];
         foreach ($pairs as [$owner, $rid]) {
             if ($owner === '' || !isset($openRequests[$rid])) continue;
             $key = $owner . '|' . $rid;
@@ -451,21 +438,21 @@ if (!assignmentIsAdmin()) {
             $seen[$key] = true;
             $task = $openRequests[$rid];
             $taskExternalEquipmentId = (string) ($task['external_equipment_id'] ?? '');
-            $taskExternalFacilityId = (string) ($task['external_facility_id'] ?? '');
+            $taskExternalFacilityId  = (string) ($task['external_facility_id'] ?? '');
             $tasksByStaff[$owner][] = [
-                'request_id' => $rid,
-                'id'         => (string) ($task['display_id'] ?? $rid ?: 'Request'),
-                'issue'      => (string) ($task['concern'] ?? 'Maintenance concern'),
-                'status'     => (string) ($task['status'] ?? 'Assigned'),
+                'request_id'              => $rid,
+                'id'                      => (string) ($task['display_id'] ?? $rid ?: 'Request'),
+                'issue'                   => (string) ($task['concern'] ?? 'Maintenance concern'),
+                'status'                  => (string) ($task['status'] ?? 'Assigned'),
                 'external_equipment_name' => (string) ($task['external_equipment_name'] ?? ''),
-                'external_equipment_url' => assignmentLifecycleConditionUrl($taskExternalEquipmentId, $taskExternalFacilityId, (string)$rid, (string)($task['display_id'] ?? $rid), (string)($task['asset_link_generation']??'')),
-                'external_facility_name' => (string) ($task['external_facility_name'] ?? ''),
+                'external_equipment_url'  => assignmentLifecycleConditionUrl($taskExternalEquipmentId, $taskExternalFacilityId, (string)$rid, (string)($task['display_id'] ?? $rid), (string)($task['asset_link_generation'] ?? '')),
+                'external_facility_name'  => (string) ($task['external_facility_name'] ?? ''),
             ];
         }
 
         foreach ($staffRows as $row) {
-            $id = (string) ($row['user_id'] ?? '');
-            $name = (string) ($row['full_name'] ?? 'Unnamed personnel');
+            $id    = (string) ($row['user_id'] ?? '');
+            $name  = (string) ($row['full_name'] ?? 'Unnamed personnel');
             $parts = preg_split('/\s+/', trim($name)) ?: [];
             $initials = strtoupper(substr($parts[0] ?? 'M', 0, 1) . (count($parts) > 1 ? substr($parts[count($parts) - 1], 0, 1) : ''));
 
@@ -484,7 +471,7 @@ if (!assignmentIsAdmin()) {
 
         // Request location/equipment labels are optional lookups; core request list still loads if these tables are unavailable.
         $facilitiesById = [];
-        $equipmentById = [];
+        $equipmentById  = [];
         $facilityResult = assignmentSupabase('/rest/v1/facilities?select=facility_id,name');
         if ($facilityResult['success'] && is_array($facilityResult['data'])) {
             foreach ($facilityResult['data'] as $f) $facilitiesById[(string) $f['facility_id']] = (string) $f['name'];
@@ -501,55 +488,54 @@ if (!assignmentIsAdmin()) {
             }
         }
 
-        if (array_filter($requestRows,static fn(array $row): bool => !empty($row['asset_review_required']))) {
+        if (array_filter($requestRows, static fn(array $row): bool => !empty($row['asset_review_required']))) {
             $review = assignmentSupabase('/rest/v1/external_asset_snapshots?select=external_asset_id,payload&external_system=eq.LifeCycleTrack&entity_type=eq.facility&deleted_at=is.null&order=external_asset_id.asc');
             $reviewFacilities = $review['success'] && is_array($review['data']) ? $review['data'] : [];
         }
 
         foreach ($requestRows as $row) {
-            $facilityId = (string) ($row['facility_id'] ?? '');
-            $equipmentId = (string) ($row['equipment_id'] ?? '');
-            $externalFacilityId = (string) ($row['external_facility_id'] ?? '');
+            $facilityId          = (string) ($row['facility_id'] ?? '');
+            $equipmentId         = (string) ($row['equipment_id'] ?? '');
+            $externalFacilityId  = (string) ($row['external_facility_id'] ?? '');
             $externalEquipmentId = (string) ($row['external_equipment_id'] ?? '');
-            $externalEquipment = $externalEquipmentById[$externalEquipmentId] ?? [];
+            $externalEquipment        = $externalEquipmentById[$externalEquipmentId] ?? [];
             $externalEquipmentPayload = is_array($externalEquipment['payload'] ?? null) ? $externalEquipment['payload'] : [];
-            $lifecycleEquipmentName = trim((string) ($row['external_equipment_name'] ?? $externalEquipmentPayload['name'] ?? 'LifeCycleTrack equipment'));
-            $requestKey = (string)($row['request_id'] ?? '');
+            $lifecycleEquipmentName   = trim((string) ($row['external_equipment_name'] ?? $externalEquipmentPayload['name'] ?? 'LifeCycleTrack equipment'));
+            $requestKey       = (string)($row['request_id'] ?? '');
             $requestReference = (string)($row['display_id'] ?? $requestKey);
-            $assetReviewRequired = !empty($row['asset_review_required']);
+            $assetReviewRequired      = !empty($row['asset_review_required']);
             $requiresConditionAssessment = $externalEquipmentId !== '' || $externalFacilityId !== '';
-            $lifecycleEquipmentUrl = $assetReviewRequired ? '' : assignmentLifecycleConditionUrl($externalEquipmentId, $externalFacilityId, $requestKey, $requestReference,(string)($row['asset_link_generation']??''));
+            $lifecycleEquipmentUrl    = $assetReviewRequired ? '' : assignmentLifecycleConditionUrl($externalEquipmentId, $externalFacilityId, $requestKey, $requestReference, (string)($row['asset_link_generation'] ?? ''));
 
             $unassigned[] = [
-                'request_id'         => $requestKey,
-                'id'                 => (string) ($row['display_id'] ?? $row['request_id'] ?? 'Request'),
-                'issue'              => (string) ($row['concern'] ?? 'Maintenance concern'),
-                'description'        => (string) ($row['description'] ?? ''),
-                'status'             => (string) ($row['status'] ?? 'Pending'),
-                'priority'           => (string) ($row['priority'] ?? 'Medium'),
-                'category'           => (string) ($row['category'] ?? ''),
-                'equipment_category' => (string) ($row['equipment_category'] ?? ''),
-                'facility'           => $facilitiesById[$facilityId] ?? '',
-                'location'           => (($facilitiesById[$facilityId] ?? '') . (!empty($row['specific_area']) ? ' · ' . $row['specific_area'] : '')),
-                'equipment'          => $externalEquipmentId !== '' ? $lifecycleEquipmentName . ' (LifeCycleTrack)' : ($equipmentById[$equipmentId] ?? ''),
-                'external_equipment_id' => $externalEquipmentId,
-                'external_equipment_name' => $lifecycleEquipmentName,
+                'request_id'                   => $requestKey,
+                'id'                           => (string) ($row['display_id'] ?? $row['request_id'] ?? 'Request'),
+                'issue'                        => (string) ($row['concern'] ?? 'Maintenance concern'),
+                'description'                  => (string) ($row['description'] ?? ''),
+                'status'                       => (string) ($row['status'] ?? 'Pending'),
+                'priority'                     => (string) ($row['priority'] ?? 'Medium'),
+                'category'                     => (string) ($row['category'] ?? ''),
+                'equipment_category'           => (string) ($row['equipment_category'] ?? ''),
+                'facility'                     => $facilitiesById[$facilityId] ?? '',
+                'location'                     => (($facilitiesById[$facilityId] ?? '') . (!empty($row['specific_area']) ? ' · ' . $row['specific_area'] : '')),
+                'equipment'                    => $externalEquipmentId !== '' ? $lifecycleEquipmentName . ' (LifeCycleTrack)' : ($equipmentById[$equipmentId] ?? ''),
+                'external_equipment_id'        => $externalEquipmentId,
+                'external_equipment_name'      => $lifecycleEquipmentName,
                 'external_equipment_condition' => (string) ($externalEquipmentPayload['condition'] ?? 'Not available in MaintainTrack yet'),
-                'external_equipment_url' => $lifecycleEquipmentUrl,
-                'external_facility_name' => (string) ($row['external_facility_name'] ?? ''),
+                'external_equipment_url'       => $lifecycleEquipmentUrl,
+                'external_facility_name'       => (string) ($row['external_facility_name'] ?? ''),
                 'requires_condition_assessment' => $requiresConditionAssessment,
-                'condition_assessed' => $requiresConditionAssessment && ctype_digit($requiredAssetId)
-                    ? assignmentConditionReceipt($requestKey, $requiredEntity, $requiredAssetId) !== null
-                    : !$requiresConditionAssessment,
-                'date'               => (string) ($row['date_reported'] ?? $row['created_at'] ?? ''),
+                // Assessment is confirmed when the request has a saved lifecycle assessment reference.
+                'condition_assessed'           => !$requiresConditionAssessment || !empty($row['lifecycle_assessment_reference']),
+                'date'                         => (string) ($row['date_reported'] ?? $row['created_at'] ?? ''),
             ];
         }
 
         // The priority score is still calculated and shown on each card as extra information,
         // but it no longer decides the order of the list (see the first-come-first-served sort below).
-        // The stored priority (Low / Medium / High ) is the term; recurrence is counted against the last 30 days of all requests.
+        // The stored priority (Low / Medium / High) is the term; recurrence is counted against the last 30 days of all requests.
         try {
-            $sinceIso = gmdate('Y-m-d\TH:i:s\Z', time() - PRIORITY_RECURRENCE_WINDOW_DAYS * 86400);
+            $sinceIso     = gmdate('Y-m-d\TH:i:s\Z', time() - PRIORITY_RECURRENCE_WINDOW_DAYS * 86400);
             $recentResult = assignmentSupabase('/rest/v1/maintenance_requests?select=request_id,equipment_id,date_reported&date_reported=gte.' . rawurlencode($sinceIso));
 
             $recentContext = [];
@@ -576,7 +562,7 @@ if (!assignmentIsAdmin()) {
 
             foreach ($unassigned as &$u) {
                 $sc = $scoreById[$u['request_id']] ?? null;
-                $u['score'] = $sc['_score'] ?? null;
+                $u['score']     = $sc['_score'] ?? null;
                 $u['score_tip'] = $sc ? priorityScoreTooltip($sc) : '';
             }
             unset($u);
@@ -745,6 +731,7 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         });
     });
+
     const staffData = <?= json_encode($staff, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
     let unassignedData = <?= json_encode($unassigned, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 
@@ -1085,7 +1072,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
             closeAssignModal();
             showMessage('success', 'Request assigned', data.message || ('Request ' + req.displayId + ' has been assigned.'));
-            window.AppToast.show('Request assigned successfully.');
+            if (window.AppToast) window.AppToast.show('Request assigned successfully.');
         } catch (err) {
             assignConfirm.disabled = false; assignConfirm.textContent = 'Confirm Assignment';
             showMessage('danger', 'Assignment failed', err.message || 'Something went wrong. Please try again.');

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../includes/admin_access.php';
 /* ------------------------------------------------------------
    ADMIN SIDEBAR
    ------------------------------------------------------------ */
@@ -14,7 +15,15 @@
     </a>
 
     <nav class="sidebar-menu" aria-label="Main navigation">
-        <?php foreach ($menuItems as $item): ?>
+        <?php
+        /* Basic admins do not see super-admin-only modules. Pages enforce this too (mtRequireSuperAdmin). */
+        $superOnlyPages = ['Users.php', 'Registry.php', 'Analytics.php'];
+        $visibleItems = mtIsSuperAdmin() ? $menuItems : array_values(array_filter(
+            $menuItems,
+            static fn($i) => !in_array($i['href'] ?? '', $superOnlyPages, true)
+        ));
+        ?>
+        <?php foreach ($visibleItems as $item): ?>
             <a class="menu-item" href="<?= e(roleNavigationUrl('admin', $item['href'])) ?>" data-page="<?= e($item['href']) ?>">
                 <span class="menu-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24"><?= $item['icon'] ?></svg>

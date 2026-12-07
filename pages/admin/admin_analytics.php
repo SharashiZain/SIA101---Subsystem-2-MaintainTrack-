@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
+mtRequireSuperAdmin();
 if (session_status() === PHP_SESSION_NONE) session_start();
 
 /* ---- Config ---- */

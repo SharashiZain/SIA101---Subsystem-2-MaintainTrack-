@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../Components/layout.php';
 require_once __DIR__ . '/../../includes/supabase_client.php';
+require_once __DIR__ . '/../../includes/admin_access.php';
+mtRequireSuperAdmin();
 if (session_status() === PHP_SESSION_NONE) session_start();
 
 /* Registry server-side Supabase helper. Keep the secret key in includes/supabase_client.php only. */

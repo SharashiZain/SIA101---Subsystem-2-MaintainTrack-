@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/session.php';
 require_once __DIR__ . '/supabase_client.php';
 require_once __DIR__ . '/../Components/notification_view.php';
+require_once __DIR__ . '/admin_access.php';
 
 if (!function_exists('roleNotificationRest')) {
     function roleNotificationRest(string $endpoint, string $method = 'GET', ?array $body = null): array
@@ -149,6 +150,17 @@ if (!function_exists('roleNotificationLoad')) {
                 'category' => $category,
                 'related_request_id' => (string) ($row['related_request_id'] ?? ''),
             ];
+        }
+
+        if ($role === 'admin' && !mtIsSuperAdmin()) {
+            // A basic admin only sees notifications about requests in their own assigned areas.
+            // Super admins see everything. Notifications with no request (accounts, stock) stay.
+            $relatedIds = array_column($items, 'related_request_id');
+            $visibleIds = array_flip(mtAdminVisibleRequestIds($relatedIds));
+            $items = array_values(array_filter($items, static function (array $item) use ($visibleIds): bool {
+                $requestId = (string) ($item['related_request_id'] ?? '');
+                return $requestId === '' || isset($visibleIds[$requestId]);
+            }));
         }
 
         if ($role === 'admin') {

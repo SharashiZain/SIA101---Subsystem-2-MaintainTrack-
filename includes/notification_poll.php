@@ -10,6 +10,7 @@
  */
 require_once __DIR__ . '/session.php';           // picks the role session from ?role=
 require_once __DIR__ . '/supabase_client.php';
+require_once __DIR__ . '/admin_access.php';     // area rules for basic admins
 
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
@@ -180,6 +181,16 @@ do {
         $unread = (int) $m[1];
     }
 } while ($received > 0 && $offset < $unread);
+
+if ($expectedRole === 'admin' && !mtIsSuperAdmin()) {
+    // A basic admin must not get the sound/badge for reports from other admins' areas.
+    $visibleIds = array_flip(mtAdminVisibleRequestIds(array_column($rows, 'related_request_id')));
+    $rows = array_values(array_filter($rows, static function ($row) use ($visibleIds): bool {
+        $requestId = (string) ($row['related_request_id'] ?? '');
+        return $requestId === '' || isset($visibleIds[$requestId]);
+    }));
+    $unread = count($rows);
+}
 
 if ($unread < count($rows)) {
     $unread = count($rows);

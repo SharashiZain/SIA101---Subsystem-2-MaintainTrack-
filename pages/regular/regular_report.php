@@ -355,6 +355,8 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
         .form-group select:disabled { background-color:#f1f5f9 !important; color:#94a3b8; opacity:1; }
         .form-group.is-locked label { color:#94a3b8; }
         #equipment_group[hidden] { display:none !important; }
+        #unlisted_location_fields[hidden],
+        #reported_equipment_group[hidden] { display:none !important; }
         /* Full-screen loading overlay: blurs the whole page while the request is being submitted. */
         .loading-overlay { position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.35); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
         .loading-overlay[hidden] { display:none !important; }
@@ -445,18 +447,18 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
 
         <div class="form-row">
             <div class="form-group">
-                <label for="floor_choice">Floor <span>*</span></label>
-                <select id="floor_choice" name="floor_choice" required>
-                    <option value="" disabled hidden style="display:none" <?=($_POST['floor_choice']??'')===''?'selected':''?>>Select floor</option>
-                    <option value="ground" <?=($_POST['floor_choice']??'')==='ground'?'selected':''?>>Ground Floor</option>
-                    <option value="2nd" <?=($_POST['floor_choice']??'')==='2nd'?'selected':''?>>2nd Floor</option>
-                    <option value="3rd" <?=($_POST['floor_choice']??'')==='3rd'?'selected':''?>>3rd Floor</option>
-                    <option value="4th" <?=($_POST['floor_choice']??'')==='4th'?'selected':''?>>4th Floor</option>
-                </select>
+                <label for="facility_select">Facility <span>*</span></label>
+                <div class="select-wrap"><select id="facility_select" required><option value="" disabled selected hidden style="display:none">Select facility</option></select><div class="select-guard"></div></div>
             </div>
             <div class="form-group">
-                <label for="location_selection">Facility / Room <span>*</span></label>
-                <div class="select-wrap"><select id="location_selection" required><option value="" disabled selected hidden style="display:none">Select a floor first</option></select><div class="select-guard"></div></div>
+                <label for="floor_choice">Floor <span>*</span></label>
+                <div class="select-wrap"><select id="floor_choice" name="floor_choice" required><option value="" disabled selected hidden style="display:none">Select a facility first</option></select><div class="select-guard"></div></div>
+            </div>
+        </div>
+        <div class="form-row">
+            <div class="form-group">
+                <label for="location_selection">Room / Location <span>*</span></label>
+                <div class="select-wrap"><select id="location_selection"><option value="" disabled selected hidden style="display:none">Select a floor first</option></select><div class="select-guard"></div></div>
                 <input type="hidden" id="facility_id" name="facility_id" value="<?=mrEscape($_POST['facility_id']??'')?>">
                 <input type="hidden" id="mapped_facility_id" value="">
                 <input type="hidden" id="floor_id" name="floor_id" value="<?=mrEscape($_POST['floor_id']??'')?>">
@@ -571,6 +573,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const category = document.getElementById('equipment_category');
     const facility = document.getElementById('facility_id');
+    const facilitySelect = document.getElementById('facility_select');
     const mappedFacility = document.getElementById('mapped_facility_id');
     const floor = document.getElementById('floor_id');
     const room = document.getElementById('room_id');
@@ -583,13 +586,20 @@ document.addEventListener('DOMContentLoaded', function () {
     const reportedEquipment = document.getElementById('reported_equipment');
     const reportedEquipmentGroup = document.getElementById('reported_equipment_group');
     const facilitySyncHint = document.getElementById('facility_sync_hint');
+    const oldFacilityChoice = <?=json_encode((string)($_POST['facility_id']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
+    const oldFloorChoice = <?=json_encode((string)($_POST['floor_choice']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
+
+    const FLOOR_LABELS = { ground: 'Ground Floor', '2nd': '2nd Floor', '3rd': '3rd Floor', '4th': '4th Floor' };
+    const STANDARD_FLOORS = ['ground', '2nd', '3rd', '4th'];
 
     function lastSynced(value) {
         const date = new Date(value);
         return !value || Number.isNaN(date.getTime()) ? 'Sync time unavailable' : 'Last synced ' + date.toLocaleString();
     }
 
+    // Order matters: Facility -> Floor -> Room / Location.
     const lockDefs = [
+        { select: floorChoice, needs: [facilitySelect] },
         { select: locationSelection, needs: [floorChoice] },
         { select: equipment, needs: [category, floorChoice, locationSelection] }
     ];
@@ -609,8 +619,10 @@ document.addEventListener('DOMContentLoaded', function () {
         reportedLocation.required = unlisted;
         reportedEquipment.disabled = !unlisted || !electrical;
         reportedEquipmentGroup.hidden = reportedEquipment.disabled;
+        locationSelection.required = !unlisted;
         lockDefs.forEach(d => {
             const locked = !!firstMissing(d)
+                || (d.select === floorChoice && floorChoice.dataset.hasOptions === 'false')
                 || (d.select === locationSelection && locationSelection.dataset.hasOptions === 'false')
                 || (d.select === equipment && !electrical);
             d.select.disabled = locked;
@@ -721,63 +733,126 @@ document.addEventListener('DOMContentLoaded', function () {
         syncLocks();
     }
 
-    function updateLocations(restore=false) {
-        resetSelect(locationSelection, floorChoice.value ? 'Select facility / room' : 'Select a floor first');
-        locationSelection.dataset.hasOptions = 'false';
-        facility.value = ''; mappedFacility.value = ''; floor.value = ''; room.value = '';
-        if (!floorChoice.value) { updateEquipment(); return; }
+    function floorChoiceOf(record) {
+        return normalizeFloor((record.name || '') + ' ' + (record.code || ''));
+    }
+    function externalRecord(value) {
+        const id = String(value || '').slice(9);
+        return mrExternalFacilities.find(x => String(x.external_asset_id) === id) || null;
+    }
 
-        const options = [];
-        mrFloors.filter(x => normalizeFloor((x.name || '') + ' ' + (x.code || '')) === floorChoice.value).forEach(f => {
-            const fFacility = mrFacilities.find(x => String(x.facility_id) === String(f.facility_id));
-            if (!fFacility) return;
-            const matchingRooms = mrRooms.filter(r => String(r.floor_id) === String(f.floor_id));
-            if (matchingRooms.length) {
-                matchingRooms.forEach(r => options.push({
-                    value: ['local', f.facility_id, f.floor_id, r.room_id],
-                    label: fFacility.name + ' / ' + r.name + (r.code ? ' (' + r.code + ')' : '')
-                }));
-            } else {
-                options.push({ value: ['local', f.facility_id, f.floor_id, ''], label: fFacility.name + ' / ' + f.name });
-            }
+    // Facility list: registered facilities from the database, LifeCycleTrack facilities, then "not listed".
+    function buildFacilityOptions(selected) {
+        resetSelect(facilitySelect, 'Select facility');
+        mrFacilities.forEach(f => {
+            const option = document.createElement('option');
+            option.value = f.facility_id;
+            option.textContent = f.name + (f.code ? ' (' + f.code + ')' : '');
+            facilitySelect.appendChild(option);
         });
+        const externalGroup = document.createElement('optgroup');
+        externalGroup.label = 'LifeCycleTrack facilities';
         mrExternalFacilities.forEach(x => {
             const payload = x.payload || {};
-            if (normalizeFloor(payload.location) !== floorChoice.value || !x.external_asset_id || !payload.name) return;
-            options.push({ value: ['external', x.external_asset_id], label: payload.name + (x.external_asset_tag ? ' · ' + x.external_asset_tag : '') + ' (LifeCycleTrack)' });
+            if (!x.external_asset_id || !payload.name || !floorChoiceOf({ name: payload.location })) return;
+            const option = document.createElement('option');
+            option.value = 'external:' + x.external_asset_id;
+            option.textContent = payload.name + (x.external_asset_tag ? ' · ' + x.external_asset_tag : '');
+            externalGroup.appendChild(option);
         });
+        if (externalGroup.children.length) facilitySelect.appendChild(externalGroup);
+        const unlistedOption = document.createElement('option');
+        unlistedOption.value = 'unlisted';
+        unlistedOption.textContent = 'Asset or location not listed';
+        facilitySelect.appendChild(unlistedOption);
+        facilitySelect.value = selected || '';
+        if ((facilitySelect.value || '') !== (selected || '')) facilitySelect.selectedIndex = 0;
+    }
 
-        options.push({ value: ['unlisted'], label: 'Asset or location not listed' });
-        locationSelection.dataset.hasOptions = 'true';
-        const restoreValue = restore ? JSON.stringify(oldLocation) : '';
+    // Floors come from the facility_floors table for the chosen facility.
+    function updateFloors(pick = '') {
+        const value = facilitySelect.value || '';
+        const choices = [];
+        if (value === 'unlisted') {
+            STANDARD_FLOORS.forEach(c => choices.push(c));
+        } else if (value.startsWith('external:')) {
+            const ext = externalRecord(value);
+            const c = ext ? floorChoiceOf({ name: (ext.payload || {}).location }) : '';
+            if (c) choices.push(c);
+        } else if (value) {
+            mrFloors.forEach(f => {
+                const c = String(f.facility_id) === value ? floorChoiceOf(f) : '';
+                if (c && !choices.includes(c)) choices.push(c);
+            });
+            choices.sort((a, b) => STANDARD_FLOORS.indexOf(a) - STANDARD_FLOORS.indexOf(b));
+        }
+        const placeholder = !value ? 'Select a facility first' : (choices.length ? 'Select floor' : 'No floors registered for this facility');
+        resetSelect(floorChoice, placeholder);
+        choices.forEach(c => {
+            const option = document.createElement('option');
+            option.value = c;
+            option.textContent = FLOOR_LABELS[c];
+            floorChoice.appendChild(option);
+        });
+        floorChoice.dataset.hasOptions = choices.length ? 'true' : 'false';
+        const auto = value.startsWith('external:') && choices.length === 1 ? choices[0] : '';
+        const chosen = pick || auto;
+        if (chosen && choices.includes(chosen)) floorChoice.value = chosen;
+        syncLocks();
+    }
+
+    // Rooms come from facility_rooms for the chosen floor; a floor with no rooms is used directly.
+    function updateLocations(restoreLocation = '', equipmentPick = '') {
+        const value = facilitySelect.value || '';
+        const choice = floorChoice.value || '';
+        const options = [];
+        if (value.startsWith('external:') && choice) {
+            const ext = externalRecord(value);
+            if (ext && ext.payload && ext.payload.name) {
+                options.push({ value: ['external', ext.external_asset_id], label: ext.payload.name + ' (LifeCycleTrack)' });
+            }
+        } else if (value && value !== 'unlisted' && choice) {
+            mrFloors.forEach(f => {
+                if (String(f.facility_id) !== value || floorChoiceOf(f) !== choice) return;
+                const rooms = mrRooms.filter(r => String(r.floor_id) === String(f.floor_id));
+                if (rooms.length) {
+                    rooms.forEach(r => options.push({
+                        value: ['local', value, String(f.floor_id), String(r.room_id)],
+                        label: r.name + (r.code ? ' (' + r.code + ')' : '')
+                    }));
+                } else {
+                    options.push({ value: ['local', value, String(f.floor_id), ''], label: f.name });
+                }
+            });
+        }
+        const placeholder = !value ? 'Select a facility first'
+            : (value === 'unlisted' ? 'Not needed for unlisted locations'
+            : (!choice ? 'Select a floor first'
+            : (options.length ? 'Select room / location' : 'No rooms or locations on this floor')));
+        resetSelect(locationSelection, placeholder);
+        locationSelection.dataset.hasOptions = options.length ? 'true' : 'false';
         options.forEach(x => {
             const option = document.createElement('option');
             option.value = JSON.stringify(x.value);
             option.textContent = x.label;
-            if (option.value === restoreValue) option.selected = true;
             locationSelection.appendChild(option);
         });
-        if (!restore || !options.some(x => JSON.stringify(x.value) === restoreValue)) locationSelection.selectedIndex = 0;
-        applyLocation(restore ? oldEquipment : '');
+        const restoreMatch = options.some(x => JSON.stringify(x.value) === restoreLocation);
+        if (restoreMatch) locationSelection.value = restoreLocation;
+        else if (value.startsWith('external:') && options.length === 1) locationSelection.value = JSON.stringify(options[0].value);
+        applyLocation(equipmentPick);
     }
 
-    function applyLocation(selectedEquipment='') {
-        facility.value = ''; mappedFacility.value = ''; floor.value = ''; room.value = '';
+    function applyLocation(selectedEquipment = '') {
+        floor.value = ''; room.value = ''; mappedFacility.value = '';
         facilitySyncHint.textContent = '';
         if (locationSelection.value) {
             try {
                 const value = JSON.parse(locationSelection.value);
                 if (value[0] === 'external') {
-                    facility.value = 'external:' + value[1];
                     const snapshot = mrExternalFacilities.find(item => String(item.external_asset_id) === String(value[1]));
                     facilitySyncHint.textContent = lastSynced(snapshot?.received_at);
-                    mappedFacility.value = '';
-                    floor.value = '';
-                    room.value = '';
-                } else if (value[0] === 'unlisted') {
-                    facility.value = 'unlisted';
                 } else if (value[0] === 'local') {
-                    facility.value = value[1] || '';
                     mappedFacility.value = value[1] || '';
                     floor.value = value[2] || '';
                     room.value = value[3] || '';
@@ -787,19 +862,33 @@ document.addEventListener('DOMContentLoaded', function () {
         updateEquipment(selectedEquipment);
     }
 
-    floorChoice.addEventListener('change', () => updateLocations(false));
+    function refreshFacility(floorPick = '', locationPick = '', equipmentPick = '') {
+        facility.value = facilitySelect.value || '';
+        mappedFacility.value = '';
+        updateFloors(floorPick);
+        updateLocations(locationPick, equipmentPick);
+    }
+    function refreshFloor() {
+        updateLocations('', '');
+    }
+
+    facilitySelect.addEventListener('change', () => { clearFieldFlag(facilitySelect); refreshFacility(); });
+    floorChoice.addEventListener('change', () => { clearFieldFlag(floorChoice); refreshFloor(); });
     locationSelection.addEventListener('change', () => applyLocation());
     category.addEventListener('change', () => updateEquipment());
 
-    updateLocations(true);
-    syncLocks();
-
-    // Reset buttons: clear only their own section and refresh anything that depends on it.
     function clearFieldFlag(el) {
         el.style.removeProperty('border-color');
         el.style.removeProperty('box-shadow');
         el.style.borderColor = '';
     }
+
+    // Initial state (restores values after a failed submission).
+    buildFacilityOptions(oldFacilityChoice);
+    refreshFacility(oldFloorChoice, JSON.stringify(oldLocation), oldEquipment);
+    syncLocks();
+
+    // Reset buttons: clear only their own section and refresh anything that depends on it.
     document.getElementById('resetDetailsBtn').addEventListener('click', function () {
         const concernEl = document.getElementById('concern');
         concernEl.value = '';
@@ -809,9 +898,9 @@ document.addEventListener('DOMContentLoaded', function () {
         category.dispatchEvent(new Event('change'));
     });
     document.getElementById('resetFacilityBtn').addEventListener('click', function () {
-        floorChoice.selectedIndex = 0;
-        clearFieldFlag(floorChoice);
-        updateLocations(false);
+        facilitySelect.selectedIndex = 0;
+        clearFieldFlag(facilitySelect);
+        refreshFacility();
     });
     syncLocks();
 
