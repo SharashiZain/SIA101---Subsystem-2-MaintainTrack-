@@ -3,6 +3,10 @@ BEGIN;
 
 ALTER TABLE public.maintenance_requests
     ADD COLUMN IF NOT EXISTS submission_id uuid,
+    ADD COLUMN IF NOT EXISTS external_facility_id text,
+    ADD COLUMN IF NOT EXISTS external_facility_name text,
+    ADD COLUMN IF NOT EXISTS external_equipment_id text,
+    ADD COLUMN IF NOT EXISTS external_equipment_name text,
     ADD COLUMN IF NOT EXISTS reported_floor text,
     ADD COLUMN IF NOT EXISTS linked_floor text,
     ADD COLUMN IF NOT EXISTS reported_location text,
@@ -10,6 +14,32 @@ ALTER TABLE public.maintenance_requests
     ADD COLUMN IF NOT EXISTS reported_asset_snapshot jsonb,
     ADD COLUMN IF NOT EXISTS asset_review_required boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS lifecycle_assessment_reference uuid;
+
+DO $external_asset_constraints$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='public.maintenance_requests'::regclass
+          AND conname='maintenance_requests_external_facility_pair_check'
+    ) THEN
+        ALTER TABLE public.maintenance_requests
+            ADD CONSTRAINT maintenance_requests_external_facility_pair_check
+            CHECK ((external_facility_id IS NULL AND external_facility_name IS NULL)
+                OR (external_facility_id IS NOT NULL AND external_facility_name IS NOT NULL AND facility_id IS NULL));
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='public.maintenance_requests'::regclass
+          AND conname='maintenance_requests_external_equipment_pair_check'
+    ) THEN
+        ALTER TABLE public.maintenance_requests
+            ADD CONSTRAINT maintenance_requests_external_equipment_pair_check
+            CHECK ((external_equipment_id IS NULL AND external_equipment_name IS NULL)
+                OR (external_equipment_id IS NOT NULL AND external_equipment_name IS NOT NULL
+                    AND external_facility_id IS NOT NULL AND facility_id IS NULL AND equipment_id IS NULL));
+    END IF;
+END
+$external_asset_constraints$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS maintenance_requests_submission_uidx
     ON public.maintenance_requests (reported_by, submission_id) WHERE submission_id IS NOT NULL;
@@ -22,10 +52,13 @@ CREATE OR REPLACE FUNCTION public.maintain_report_floor(p_label text)
 RETURNS text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
     SELECT CASE
         WHEN label ~ '\m(ground|gf)\M' THEN 'ground'
-        WHEN label ~ '\m(2nd|second|2)([[:space:]]*(floor|f))?\M' THEN '2nd'
-        WHEN label ~ '\m(3rd|third|3)([[:space:]]*(floor|f))?\M' THEN '3rd'
-        WHEN label ~ '\m(4th|fourth|4)([[:space:]]*(floor|f))?\M' THEN '4th'
-        ELSE '' END
+        WHEN label ~ '\m(floor|level|storey|story)[[:space:]]*(2nd|second|2)\M'
+          OR label ~ '\m(2nd|second|2)([[:space:]]*(floor|level|storey|story|f))?\M' THEN '2nd'
+        WHEN label ~ '\m(floor|level|storey|story)[[:space:]]*(3rd|third|3)\M'
+          OR label ~ '\m(3rd|third|3)([[:space:]]*(floor|level|storey|story|f))?\M' THEN '3rd'
+        WHEN label ~ '\m(floor|level|storey|story)[[:space:]]*(4th|fourth|4)\M'
+          OR label ~ '\m(4th|fourth|4)([[:space:]]*(floor|level|storey|story|f))?\M' THEN '4th'
+        ELSE btrim(label) END
     FROM (SELECT regexp_replace(lower(coalesce(p_label,'')), '[^a-z0-9]+', ' ', 'g') AS label) AS normalized;
 $$;
 
@@ -34,8 +67,9 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
     SELECT p_payload IS NOT NULL
        AND p_deleted_at IS NULL
        AND nullif(btrim(p_payload->>'name'),'') IS NOT NULL
-       AND lower(coalesce(p_payload->>'lifecycle_status','')) <> 'disposed'
-       AND nullif(p_payload->>'disposed_at','') IS NULL;
+       AND lower(coalesce(p_payload->>'lifecycle_status','')) NOT IN ('disposed','retired')
+       AND nullif(p_payload->>'disposed_at','') IS NULL
+       AND nullif(p_payload->>'retired_at','') IS NULL;
 $$;
 
 CREATE OR REPLACE FUNCTION public.maintain_submit_report(p_reporter uuid, p_submission uuid, p_report jsonb)
@@ -64,7 +98,8 @@ BEGIN
     END IF;
 
     input := jsonb_populate_record(NULL::public.maintenance_requests, p_report);
-    IF input.reported_floor IS NULL OR input.reported_floor NOT IN ('ground','2nd','3rd','4th')
+    IF ((input.facility_id IS NOT NULL OR input.external_facility_id IS NOT NULL)
+        AND (input.reported_floor NOT IN ('ground','2nd','3rd','4th') OR nullif(btrim(input.reported_floor),'') IS NULL))
        OR nullif(btrim(input.concern),'') IS NULL OR nullif(btrim(input.description),'') IS NULL
        OR input.equipment_category IS NULL OR input.equipment_category NOT IN ('Electrical','Non-Electrical')
        OR input.date_reported IS NULL THEN
@@ -92,7 +127,11 @@ BEGIN
             RAISE EXCEPTION 'The saved facility changed. Select another location or choose Asset or location not listed.' USING ERRCODE='22023';
         END IF;
         input.external_facility_name := facility_snapshot.payload->>'name';
-        area_label := input.external_facility_name;
+        IF nullif(btrim(input.reported_location),'') IS NULL OR length(input.reported_location) > 200
+           OR btrim(input.reported_location) IS DISTINCT FROM btrim(facility_snapshot.payload->>'name') THEN
+            RAISE EXCEPTION 'Select a room from the selected LifecycleTrack floor.' USING ERRCODE='22023';
+        END IF;
+        area_label := input.reported_location;
         IF input.external_equipment_id IS NOT NULL THEN
             SELECT * INTO equipment_snapshot FROM public.external_asset_snapshots
              WHERE external_system='LifeCycleTrack' AND entity_type='equipment'
@@ -148,7 +187,7 @@ BEGIN
         left(area_label,100),input.external_facility_id,input.external_facility_name,
         input.external_equipment_id,input.external_equipment_name,p_reporter,input.image_path,input.date_reported,
         p_submission,input.reported_floor,CASE WHEN input.external_facility_id IS NOT NULL THEN input.reported_floor END,
-        CASE WHEN input.facility_id IS NULL AND input.external_facility_id IS NULL THEN input.reported_location END,
+        CASE WHEN input.facility_id IS NULL THEN input.reported_location END,
         CASE WHEN input.facility_id IS NULL AND input.external_facility_id IS NULL THEN input.reported_equipment END,
         input.reported_asset_snapshot,input.facility_id IS NULL AND input.external_facility_id IS NULL
     ) RETURNING * INTO saved;
@@ -171,13 +210,14 @@ BEGIN
         UPDATE public.maintenance_requests r SET asset_review_required=true, lifecycle_assessment_reference=NULL
          WHERE r.external_facility_id=NEW.external_asset_id AND NOT r.asset_review_required
            AND (NOT maintain_snapshot_available(NEW.payload,NEW.deleted_at)
-                OR (coalesce(r.linked_floor,r.reported_floor) IS NOT NULL
-                    AND coalesce(r.linked_floor,r.reported_floor) <> maintain_report_floor(NEW.payload->>'location')));
+                 OR (coalesce(r.linked_floor,r.reported_floor) IS NOT NULL
+                     AND coalesce(r.linked_floor,r.reported_floor) <> maintain_report_floor(NEW.payload->>'location')));
     ELSE
         UPDATE public.maintenance_requests r SET asset_review_required=true, lifecycle_assessment_reference=NULL
          WHERE r.external_equipment_id=NEW.external_asset_id AND NOT r.asset_review_required
            AND (NOT maintain_snapshot_available(NEW.payload,NEW.deleted_at)
-                OR r.external_facility_id IS DISTINCT FROM (NEW.payload->>'facility_id'));
+                 OR r.external_facility_id IS DISTINCT FROM (NEW.payload->>'facility_id')
+                 OR btrim(r.reported_location) IS DISTINCT FROM btrim(NEW.payload->>'location'));
     END IF;
     RETURN NEW;
 END;

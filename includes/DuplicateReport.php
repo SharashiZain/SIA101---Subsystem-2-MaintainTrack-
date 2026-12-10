@@ -65,20 +65,27 @@ if (!function_exists('reportConcernsMatch')) {
  * If the database call itself fails, $GLOBALS['duplicateCheckFailed'] is set to true.
  */
 if (!function_exists('findDuplicateReport')) {
-    function findDuplicateReport(callable $fetch, string $roomId, string $equipmentId, string $concern): ?array
+    function findDuplicateReport(callable $fetch, string $roomId, string $equipmentId, string $concern, string $externalFacilityId = '', string $externalLocation = '', string $externalEquipmentId = ''): ?array
     {
         $GLOBALS['duplicateCheckFailed'] = false;
         $roomId      = trim($roomId);
         $equipmentId = trim($equipmentId);
-        if (reportNormalizeText($concern) === '' || $roomId === '') {
+        $externalFacilityId = trim($externalFacilityId);
+        $externalLocation = trim($externalLocation);
+        $externalEquipmentId = trim($externalEquipmentId);
+        $externalLocationCheck = $externalFacilityId !== '' && $externalLocation !== '';
+        if (reportNormalizeText($concern) === '' || (!$externalLocationCheck && $roomId === '')) {
             return null;
         }
 
-        $rows = $fetch(
-            'maintenance_requests?select=request_id,display_id,concern,status,date_reported,assigned_to,equipment_id'
-            . '&room_id=eq.' . rawurlencode($roomId)
-            . '&order=date_reported.desc&limit=200'
-        );
+        $endpoint = 'maintenance_requests?select=request_id,display_id,concern,status,date_reported,assigned_to,equipment_id,external_equipment_id';
+        if ($externalLocationCheck) {
+            $endpoint .= '&external_facility_id=eq.' . rawurlencode($externalFacilityId)
+                . '&reported_location=eq.' . rawurlencode($externalLocation);
+        } else {
+            $endpoint .= '&room_id=eq.' . rawurlencode($roomId);
+        }
+        $rows = $fetch($endpoint . '&order=date_reported.desc&limit=200');
         if (!is_array($rows)) {
             $GLOBALS['duplicateCheckFailed'] = true;
             return null;
@@ -89,8 +96,9 @@ if (!function_exists('findDuplicateReport')) {
                 continue; /* finished or closed requests do not count */
             }
             /* Both name a piece of equipment and it is a different one -> a different problem */
-            $rowEquipment = trim((string) ($row['equipment_id'] ?? ''));
-            if ($equipmentId !== '' && $rowEquipment !== '' && strcasecmp($equipmentId, $rowEquipment) !== 0) {
+            $rowEquipment = trim((string) ($externalLocationCheck ? ($row['external_equipment_id'] ?? '') : ($row['equipment_id'] ?? '')));
+            $compareEquipment = $externalLocationCheck ? $externalEquipmentId : $equipmentId;
+            if ($compareEquipment !== '' && $rowEquipment !== '' && strcasecmp($compareEquipment, $rowEquipment) !== 0) {
                 continue;
             }
             if (!reportConcernsMatch($concern, (string) ($row['concern'] ?? ''))) {

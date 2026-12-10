@@ -29,27 +29,27 @@ function mrSubmissionId(): string {
     return substr($hex,0,8).'-'.substr($hex,8,4).'-4'.substr($hex,13,3).'-a'.substr($hex,17,3).'-'.substr($hex,20);
 }
 function mrSavedCatalog(string $entity): array {
-    $records = [];
-    $after = '';
+    $records=[]; $after='';
     do {
-        $path = 'external_asset_snapshots?select=external_asset_id,external_asset_tag,payload,received_at'
-            . '&external_system=eq.LifeCycleTrack&entity_type=eq.' . $entity
-            . '&deleted_at=is.null&order=external_asset_id.asc&limit=250';
-        if ($after !== '') $path .= '&external_asset_id=gt.' . rawurlencode($after);
-        $result = maintenanceRequest('GET',$path);
+        $path='external_asset_snapshots?select=external_asset_id,external_asset_tag,payload,received_at,deleted_at'
+            .'&external_system=eq.LifeCycleTrack&entity_type=eq.'.$entity
+            .'&deleted_at=is.null&order=external_asset_id.asc&limit=250';
+        if ($after!=='') $path.='&external_asset_id=gt.'.rawurlencode($after);
+        $result=maintenanceRequest('GET',$path);
         if (!$result['success'] || !is_array($result['data'])) {
-            error_log('MaintainTrack could not read its saved ' . $entity . ' catalog.');
+            error_log('MaintainTrack could not read its saved LifecycleTrack '.$entity.' catalog.');
             break;
         }
-        $page = $result['data'];
+        $page=$result['data'];
         foreach ($page as $row) {
-            $after = (string) $row['external_asset_id'];
-            $payload = $row['payload'] ?? [];
-            if (strtolower((string)($payload['lifecycle_status'] ?? '')) === 'disposed'
-                || !empty($payload['disposed_at']) || empty($payload['name'])) continue;
-            $records[] = $row;
+            $after=(string)($row['external_asset_id']??'');
+            $payload=is_array($row['payload']??null)?$row['payload']:[];
+            $lifecycleStatus=strtolower((string)($payload['lifecycle_status']??''));
+            if ($after==='' || empty($payload['name']) || in_array($lifecycleStatus,['disposed','retired'],true)
+                || !empty($payload['disposed_at']) || !empty($payload['retired_at'])) continue;
+            $records[]=$row;
         }
-    } while ($page !== [] && $after !== '');
+    } while ($page!==[] && $after!=='');
     return $records;
 }
 function reportNormalizeCategory($category): string {
@@ -59,11 +59,11 @@ function reportNormalizeCategory($category): string {
 function reportFloorChoice($value): string {
     $text = strtolower(trim((string) $value));
     $text = preg_replace('/[^a-z0-9]+/i', ' ', $text) ?? '';
-    if (preg_match('/\bground\b|\bground floor\b|\bgf\b/', $text)) return 'ground';
-    if (preg_match('/\b(?:2nd|second|2)\s*(?:floor|f)?\b/', $text)) return '2nd';
-    if (preg_match('/\b(?:3rd|third|3)\s*(?:floor|f)?\b/', $text)) return '3rd';
-    if (preg_match('/\b(?:4th|fourth|4)\s*(?:floor|f)?\b/', $text)) return '4th';
-    return '';
+    if (preg_match('/\bground\b|\bgf\b/', $text)) return 'ground';
+    if (preg_match('/\b(?:floor|level|storey|story)\s*(?:2nd|second|2)\b|\b(?:2nd|second|2)\s*(?:floor|level|storey|story|f)?\b/', $text)) return '2nd';
+    if (preg_match('/\b(?:floor|level|storey|story)\s*(?:3rd|third|3)\b|\b(?:3rd|third|3)\s*(?:floor|level|storey|story|f)?\b/', $text)) return '3rd';
+    if (preg_match('/\b(?:floor|level|storey|story)\s*(?:4th|fourth|4)\b|\b(?:4th|fourth|4)\s*(?:floor|level|storey|story|f)?\b/', $text)) return '4th';
+    return trim($text);
 }
 function mrUpload(string $path, string $tmp, string $mime): array {
     $url=rtrim(SUPABASE_URL,'/').'/storage/v1/object/report-images/'.implode('/',array_map('rawurlencode',explode('/',$path)));
@@ -88,6 +88,8 @@ $_SESSION['report_csrf'] ??= bin2hex(random_bytes(32));
 $submittedId = (string) ($_POST['submission_id'] ?? '');
 $validSubmissionId = preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $submittedId);
 $submissionId = $validSubmissionId ? $submittedId : mrSubmissionId();
+$externalFacilities=mrSavedCatalog('facility');
+$externalEquipment=mrSavedCatalog('equipment');
 
 /* Pre-check called by the page's JavaScript before the form is sent (keeps the chosen photo). */
 if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_GET['check_duplicate'])) {
@@ -97,7 +99,12 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_GET['check_duplicate'])) {
         echo json_encode(['check_failed'=>true]);
         exit;
     }
-    $dup=findDuplicateReport(function(string $e): ?array { $r=maintenanceRequest('GET',$e); return ($r['success'] && is_array($r['data'])) ? $r['data'] : null; },trim((string)($_POST['room_id']??'')),trim((string)($_POST['equipment_id']??'')),(string)($_POST['concern']??''));
+    $duplicateRoom=json_decode((string)($_POST['room_id']??''),true);
+    $duplicateFacility=is_array($duplicateRoom)?trim((string)($duplicateRoom[0]??'')):'';
+    $duplicateLocation=is_array($duplicateRoom)?trim((string)($duplicateRoom[1]??'')):'';
+    $duplicateEquipment=trim((string)($_POST['equipment_id']??''));
+    if (str_starts_with($duplicateEquipment,'external:')) $duplicateEquipment=substr($duplicateEquipment,9);
+    $dup=findDuplicateReport(function(string $e): ?array { $r=maintenanceRequest('GET',$e); return ($r['success'] && is_array($r['data'])) ? $r['data'] : null; },'', '',(string)($_POST['concern']??''),$duplicateFacility,$duplicateLocation,$duplicateEquipment);
     header('Content-Type: application/json');
     echo json_encode($dup ? ['duplicate'=>true,'label'=>duplicateReportLabel($dup),'concern'=>$dup['concern'],'display_id'=>$dup['display_id'],'progress'=>duplicateReportProgress($dup),'handled'=>duplicateReportIsHandled($dup)] : ['duplicate'=>false,'check_failed'=>!empty($GLOBALS['duplicateCheckFailed'])]);
     exit;
@@ -106,35 +113,28 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_GET['check_duplicate'])) {
 if ($_SERVER['REQUEST_METHOD']==='POST') {
     $concern=reportUppercase((string)($_POST['concern']??''));
     $equipmentCategory=reportNormalizeCategory($_POST['equipment_category']??'');
-    $facilitySelection=trim((string)($_POST['facility_id']??''));
-    $manualLocation=$facilitySelection==='unlisted';
-    $reportedLocation=trim((string)($_POST['reported_location']??''));
-    $reportedEquipment=trim((string)($_POST['reported_equipment']??''));
-    $isExternalFacility=str_starts_with($facilitySelection,'external:');
-    $externalFacilityId=$isExternalFacility?substr($facilitySelection,9):'';
-    $facilityId=$isExternalFacility||$manualLocation?'':$facilitySelection;
-    $mappedFacilityId='';
-    $floorId=trim((string)($_POST['floor_id']??''));
     $floorChoice=trim((string)($_POST['floor_choice']??''));
-    $roomId=trim((string)($_POST['room_id']??''));
+    $roomSelection=trim((string)($_POST['room_id']??''));
+    $roomValue=json_decode($roomSelection,true);
+    $externalFacilityId=is_array($roomValue)?trim((string)($roomValue[0]??'')):'';
+    $reportedRoom=is_array($roomValue)?trim((string)($roomValue[1]??'')):'';
     $equipmentSelection=trim((string)($_POST['equipment_id']??''));
-    $isExternalEquipment=str_starts_with($equipmentSelection,'external:');
-    $externalEquipmentId=$isExternalEquipment?substr($equipmentSelection,9):'';
-    $equipmentId=$isExternalEquipment?'':$equipmentSelection;
+    $externalEquipmentId=str_starts_with($equipmentSelection,'external:')?substr($equipmentSelection,9):'';
     $description=reportUppercase((string)($_POST['description']??''));
     $date=trim((string)($_POST['date_reported']??date('Y-m-d')));
 
     if (!$validSubmissionId || !hash_equals($_SESSION['report_csrf'], (string) ($_POST['report_csrf'] ?? ''))) {
         $error='This form expired. Review your entries and submit again.';
-    } elseif ($concern==='' || !in_array($equipmentCategory,['Electrical','Non-Electrical'],true) || $facilitySelection==='' || !in_array($floorChoice,['ground','2nd','3rd','4th'],true) || (!$isExternalFacility && !$manualLocation && !$floorId) || $description==='' || $date==='') {
+    } elseif ($concern==='' || !in_array($equipmentCategory,['Electrical','Non-Electrical'],true)
+        || !in_array($floorChoice,['ground','2nd','3rd','4th'],true) || $externalFacilityId==='' || $reportedRoom==='' || $description==='' || $date==='') {
         $error='Please complete all required fields.';
     }
-    if ($error==='' && $manualLocation && ($reportedLocation==='' || mb_strlen($reportedLocation)>200 || mb_strlen($reportedEquipment)>120
-        || $floorId!=='' || $roomId!=='' || $equipmentSelection!=='')) {
-        $error='Describe the unlisted location in up to 200 characters and the optional equipment in up to 120 characters.';
+    if ($error==='' && $equipmentSelection!=='' && $externalEquipmentId==='') {
+        $error='Refresh the equipment list and select a valid LifecycleTrack asset.';
     }
-    if ($equipmentCategory!=='Electrical' && ($equipmentId!=='' || $isExternalEquipment)) $error='Equipment can only be selected for an Electrical concern.';
-    if ($isExternalEquipment && !$isExternalFacility) $error='LifeCycleTrack equipment must be selected with its LifeCycleTrack facility.';
+    if ($error==='' && $equipmentCategory!=='Electrical' && $externalEquipmentId!=='') {
+        $error='Equipment can only be selected for an Electrical concern.';
+    }
 
     $currentUsername=(string)($_SESSION['username']??$_SESSION['user']??''); $currentUser=null;
     if ($error==='' && $currentUsername==='') $error='Your session has expired. Please log in again.';
@@ -158,49 +158,39 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         }
     }
 
-    $facility=$floor=$room=$selectedEquipment=$selectedExternalEquipment=null;
-    $externalEquipmentName=null;
-    if ($error==='' && $isExternalFacility) {
-        $r=maintenanceRequest('GET','external_asset_snapshots?select=external_asset_id,payload&external_system=eq.LifeCycleTrack&entity_type=eq.facility&external_asset_id=eq.'.rawurlencode($externalFacilityId).'&deleted_at=is.null&limit=1');
-        $externalFacility=$r['data'][0]??null;
-        $externalPayload=is_array($externalFacility['payload']??null)?$externalFacility['payload']:[];
-        $externalFacilityName=trim((string)($externalPayload['name']??''));
-        if (!$externalFacility || $externalFacilityName==='' || reportFloorChoice($externalPayload['location']??'')!==$floorChoice
-            || strtolower((string)($externalPayload['lifecycle_status']??''))==='disposed' || !empty($externalPayload['disposed_at'])) {
-            $error='The saved facility changed. Select another location or choose Asset or location not listed.';
+    $facility=$floor=$room=$selectedEquipment=null;
+    $facilityId=''; $floorId=''; $roomId=''; $equipmentId='';
+    if ($error==='') {
+        $facilitySnapshot=null;
+        foreach ($externalFacilities as $candidateFacility) {
+            if ((string)($candidateFacility['external_asset_id']??'')===$externalFacilityId) { $facilitySnapshot=$candidateFacility; break; }
         }
-        else $facility=['name'=>$externalFacilityName];
-        if ($error==='' && ($floorId!=='' || $roomId!=='')) $error='LifeCycleTrack locations are matched at facility level; refresh and select the facility again.';
-        if ($error==='' && $isExternalEquipment) {
-            $r=maintenanceRequest('GET','external_asset_snapshots?select=external_asset_id,external_asset_tag,payload,deleted_at&external_system=eq.LifeCycleTrack&entity_type=eq.equipment&external_asset_id=eq.'.rawurlencode($externalEquipmentId).'&deleted_at=is.null&limit=1');
-            $selectedExternalEquipment=$r['data'][0]??null;
-            $externalEquipmentPayload=is_array($selectedExternalEquipment['payload']??null)?$selectedExternalEquipment['payload']:[];
-            if (!$selectedExternalEquipment || (string)($externalEquipmentPayload['facility_id']??'')!==$externalFacilityId
-                || strtolower((string)($externalEquipmentPayload['lifecycle_status']??''))==='disposed'
-                || !empty($externalEquipmentPayload['disposed_at'])) {
-                $error='The selected LifeCycleTrack equipment is no longer available at this facility. Refresh and select it again.';
-            } else {
-                $externalEquipmentName=trim((string)($externalEquipmentPayload['name']??''));
-                if ($externalEquipmentName==='') $error='The selected LifeCycleTrack equipment has no valid name.';
+        $facilityPayload=is_array($facilitySnapshot['payload']??null)?$facilitySnapshot['payload']:[];
+        $facilityLocationFloor=reportFloorChoice($facilityPayload['location']??'');
+        if (!$facilitySnapshot || empty($facilityPayload['name']) || $facilityLocationFloor!==$floorChoice
+            || strtolower((string)($facilityPayload['lifecycle_status']??''))==='disposed' || !empty($facilityPayload['disposed_at'])) {
+            $error='The selected LifecycleTrack facility is no longer available on this floor. Refresh and choose the room again.';
+        } else {
+            $facility=['name'=>(string)$facilityPayload['name']];
+            $floor=['name'=>$floorChoice];
+            $room=['name'=>$reportedRoom];
+        }
+        if ($error==='') {
+            $roomEquipment=array_values(array_filter($externalEquipment,static function(array $candidate) use ($externalFacilityId): bool {
+                $payload=is_array($candidate['payload']??null)?$candidate['payload']:[];
+                return (string)($payload['facility_id']??'')===$externalFacilityId;
+            }));
+            if ($error==='' && $externalEquipmentId!=='') {
+                foreach ($roomEquipment as $candidate) {
+                    if ((string)($candidate['external_asset_id']??'')===$externalEquipmentId) {
+                        $candidatePayload=is_array($candidate['payload']??null)?$candidate['payload']:[];
+                        $selectedEquipment=['name'=>$candidatePayload['name']??'','type'=>$candidatePayload['category']??''];
+                        break;
+                    }
+                }
+                if (!$selectedEquipment) $error='The selected LifecycleTrack equipment is not in this facility and room. Choose it again.';
             }
         }
-    } elseif ($error==='' && !$manualLocation) {
-        $r=maintenanceRequest('GET','facilities?select=facility_id,name&facility_id=eq.'.rawurlencode($facilityId).'&limit=1');
-        $facility=$r['data'][0]??null;
-        $r=maintenanceRequest('GET','facility_floors?select=floor_id,facility_id,name,code&floor_id=eq.'.rawurlencode($floorId).'&facility_id=eq.'.rawurlencode($facilityId).'&limit=1');
-        $floor=$r['data'][0]??null;
-        if ($roomId!=='') {
-            $r=maintenanceRequest('GET','facility_rooms?select=room_id,floor_id,name&room_id=eq.'.rawurlencode($roomId).'&floor_id=eq.'.rawurlencode($floorId).'&limit=1');
-            $room=$r['data'][0]??null;
-        }
-        if ($floor && reportFloorChoice(($floor['name']??'').' '.($floor['code']??''))!==$floorChoice) $floor=null;
-        $mappedFacilityId=$facilityId;
-        if ($equipmentId!=='') {
-            $roomFilter=$roomId!==''?'room_id=eq.'.rawurlencode($roomId):'room_id=is.null';
-            $r=maintenanceRequest('GET','equipment?select=equipment_id,display_id,name,type,category,facility_id,floor_id,room_id,status&equipment_id=eq.'.rawurlencode($equipmentId).'&facility_id=eq.'.rawurlencode($facilityId).'&floor_id=eq.'.rawurlencode($floorId).'&'.$roomFilter.'&status=eq.Active&limit=1');
-            $selectedEquipment=$r['data'][0]??null;
-        }
-        if (!$facility || !$floor || ($roomId!=='' && !$room) || ($equipmentId!=='' && !$selectedEquipment)) $error='The selected Facility / Room, Floor, or Equipment does not match the Registry. Please select again.';
     }
 
     $dateTimestamp=null;
@@ -212,7 +202,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
 
     // Same concern already open for this equipment/room? Ask the user to confirm (the page normally asks first via JavaScript).
     if ($error==='' && ($_POST['confirm_duplicate']??'')!=='1') {
-        $dup=findDuplicateReport(function(string $e): ?array { $r=maintenanceRequest('GET',$e); return ($r['success'] && is_array($r['data'])) ? $r['data'] : null; },$roomId,$equipmentId,$concern);
+            $dup=findDuplicateReport(function(string $e): ?array { $r=maintenanceRequest('GET',$e); return ($r['success'] && is_array($r['data'])) ? $r['data'] : null; },$roomId,$equipmentId,$concern,$externalFacilityId,$reportedRoom,$externalEquipmentId);
         if ($dup) $error='This concern was already reported: '.duplicateReportLabel($dup).'. '.duplicateReportProgress($dup).' If your problem is different, press Submit Request again and choose "Submit anyway".';
     }
 
@@ -261,14 +251,11 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         $payload=[
                 'concern'=>$concern, 'description'=>$description,
                 'category'=>$requestCategory, 'equipment_category'=>$equipmentCategory,
-                'priority'=>$autoPriority, 'facility_id'=>$facilityId!==''?$facilityId:null,
-                'external_facility_id'=>$isExternalFacility?$externalFacilityId:null,
-                'external_equipment_id'=>$isExternalEquipment?$externalEquipmentId:null,
-                'floor_id'=>$floorId!==''?$floorId:null, 'room_id'=>$roomId!==''?$roomId:null,
-                'equipment_id'=>$equipmentId!==''?$equipmentId:null,
+                'priority'=>$autoPriority, 'facility_id'=>null,
+                'external_facility_id'=>$externalFacilityId, 'external_equipment_id'=>$externalEquipmentId!==''?$externalEquipmentId:null,
+                'floor_id'=>null, 'room_id'=>null, 'equipment_id'=>null,
                 'image_path'=>$imagePath, 'date_reported'=>$dateTimestamp, 'reported_floor'=>$floorChoice,
-                'reported_location'=>$manualLocation?$reportedLocation:null,
-                'reported_equipment'=>$manualLocation && $equipmentCategory==='Electrical' && $reportedEquipment!==''?$reportedEquipment:null,
+                'reported_location'=>$reportedRoom, 'reported_equipment'=>null,
         ];
         $saved=maintenanceRequest('POST','rpc/maintain_submit_report',[
             'p_reporter'=>$currentUser['user_id'], 'p_submission'=>$submissionId, 'p_report'=>$payload,
@@ -285,13 +272,6 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         }
     }
 }
-
-$facilities=mrGet('facilities?select=facility_id,name,code&order=name.asc');
-$externalFacilities=mrSavedCatalog('facility');
-$externalEquipment=mrSavedCatalog('equipment');
-$floors=mrGet('facility_floors?select=floor_id,facility_id,name,code&order=name.asc');
-$rooms=mrGet('facility_rooms?select=room_id,floor_id,name,code&order=name.asc');
-$equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,facility_id,floor_id,room_id,status&status=eq.Active&order=name.asc');
 
 ?>
 <!DOCTYPE html>
@@ -355,8 +335,6 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
         .form-group select:disabled { background-color:#f1f5f9 !important; color:#94a3b8; opacity:1; }
         .form-group.is-locked label { color:#94a3b8; }
         #equipment_group[hidden] { display:none !important; }
-        #unlisted_location_fields[hidden],
-        #reported_equipment_group[hidden] { display:none !important; }
         /* Full-screen loading overlay: blurs the whole page while the request is being submitted. */
         .loading-overlay { position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.35); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
         .loading-overlay[hidden] { display:none !important; }
@@ -410,13 +388,6 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
 
         <?php if ($error !== ''): ?><div class="inline-message error" id="serverErrorFallback"><?=mrEscape($error)?></div><?php endif; ?>
     <?php if ($success !== ''): ?><div class="inline-message success" id="serverSuccessFallback"><?=mrEscape($success)?></div><?php endif; ?>
-    <?php if (!$facilities && !$externalFacilities): ?>
-        <div class="inline-message error">No facilities are registered yet. Add a MaintainTrack facility or wait for a LifeCycleTrack facility reference to sync.</div>
-    <?php elseif (!$facilities && $externalFacilities): ?>
-        <div class="inline-message">The facility choices below are read-only LifeCycleTrack references. Floors, rooms, and equipment are optional for these requests.</div>
-    <?php endif; ?>
-
-
         <div class="section-title section-title-row">
             <span>Maintenance Concern Details</span>
             <button type="button" class="section-reset-btn" id="resetDetailsBtn" aria-label="Reset Maintenance Concern Details" title="Reset this section">
@@ -439,47 +410,35 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
         </div>
 
         <div class="section-title section-title-row">
-            <span>Facility & Equipment Reference</span>
-            <button type="button" class="section-reset-btn" id="resetFacilityBtn" aria-label="Reset Facility and Equipment Reference" title="Reset this section">
+            <span>Location & Equipment Details</span>
+            <button type="button" class="section-reset-btn" id="resetLocationBtn" aria-label="Reset Location and Equipment Details" title="Reset this section">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"></path><polyline points="3 3 3 9 9 9"></polyline></svg>
             </button>
         </div>
-
         <div class="form-row">
-            <div class="form-group">
-                <label for="facility_select">Facility <span>*</span></label>
-                <div class="select-wrap"><select id="facility_select" required><option value="" disabled selected hidden style="display:none">Select facility</option></select><div class="select-guard"></div></div>
-            </div>
             <div class="form-group">
                 <label for="floor_choice">Floor <span>*</span></label>
-                <div class="select-wrap"><select id="floor_choice" name="floor_choice" required><option value="" disabled selected hidden style="display:none">Select a facility first</option></select><div class="select-guard"></div></div>
+                <select id="floor_choice" name="floor_choice" required>
+                    <option value="" disabled <?=empty($_POST['floor_choice'])?'selected':''?>>Select floor</option>
+                    <option value="ground" <?=($_POST['floor_choice']??'')==='ground'?'selected':''?>>Ground Floor</option>
+                    <option value="2nd" <?=($_POST['floor_choice']??'')==='2nd'?'selected':''?>>2nd Floor</option>
+                    <option value="3rd" <?=($_POST['floor_choice']??'')==='3rd'?'selected':''?>>3rd Floor</option>
+                    <option value="4th" <?=($_POST['floor_choice']??'')==='4th'?'selected':''?>>4th Floor</option>
+                </select>
             </div>
-        </div>
-        <div class="form-row">
             <div class="form-group">
-                <label for="location_selection">Room / Location <span>*</span></label>
-                <div class="select-wrap"><select id="location_selection"><option value="" disabled selected hidden style="display:none">Select a floor first</option></select><div class="select-guard"></div></div>
-                <input type="hidden" id="facility_id" name="facility_id" value="<?=mrEscape($_POST['facility_id']??'')?>">
-                <input type="hidden" id="mapped_facility_id" value="">
-                <input type="hidden" id="floor_id" name="floor_id" value="<?=mrEscape($_POST['floor_id']??'')?>">
-                <input type="hidden" id="room_id" name="room_id" value="<?=mrEscape($_POST['room_id']??'')?>">
-                <small id="facility_sync_hint" class="form-hint" aria-live="polite"></small>
+                <label for="room_id">Room <span>*</span></label>
+        <select id="room_id" name="room_id" required disabled>
+                    <option value="" disabled selected>Select a floor first</option>
+                </select>
+                <small class="form-hint" id="room_hint">Rooms are read from LifecycleTrack equipment locations.</small>
             </div>
-            <div class="form-group" id="equipment_group" <?=($_POST['equipment_category']??'')==='Electrical'?'':'hidden'?>>
+            <div class="form-group" id="equipment_group" hidden>
                 <label for="equipment_id">Equipment <span style="font-weight:400;">(optional)</span></label>
-                <div class="select-wrap"><select id="equipment_id" name="equipment_id"><option value="" disabled selected hidden style="display:none">Select equipment (optional)</option></select><div class="select-guard"></div></div>
-                <small class="form-hint" id="equipment_hint">Equipment is optional for Electrical concerns.</small>
-            </div>
-        </div>
-        <div class="form-row" id="unlisted_location_fields" hidden>
-            <div class="form-group">
-                <label for="reported_location">Describe the location <span>*</span></label>
-                <input type="text" id="reported_location" name="reported_location" maxlength="200" value="<?=mrEscape($_POST['reported_location']??'')?>" disabled>
-                <small class="form-hint">An admin will review the location and link the request to a registered asset.</small>
-            </div>
-            <div class="form-group" id="reported_equipment_group" hidden>
-                <label for="reported_equipment">Equipment name or tag (optional)</label>
-                <input type="text" id="reported_equipment" name="reported_equipment" maxlength="120" value="<?=mrEscape($_POST['reported_equipment']??'')?>" disabled>
+                <select id="equipment_id" name="equipment_id" disabled>
+                    <option value="" selected>No specific equipment</option>
+                </select>
+                <small class="form-hint" id="equipment_hint">For Electrical concerns, equipment in the selected room is listed.</small>
             </div>
         </div>
         <div class="form-row">
@@ -562,348 +521,118 @@ $equipment=mrGet('equipment?select=equipment_id,display_id,name,type,category,fa
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const mrFacilities = <?=json_encode($facilities,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const mrFloors = <?=json_encode($floors,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const mrRooms = <?=json_encode($rooms,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const mrEquipment = <?=json_encode($equipment,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
     const mrExternalFacilities = <?=json_encode($externalFacilities,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
     const mrExternalEquipment = <?=json_encode($externalEquipment,JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const oldLocation = <?=json_encode(($_POST['facility_id']??'')==='unlisted' ? ['unlisted'] : (str_starts_with((string)($_POST['facility_id']??''),'external:') ? ['external',substr((string)$_POST['facility_id'],9)] : ['local',(string)($_POST['facility_id']??''),(string)($_POST['floor_id']??''),(string)($_POST['room_id']??'')]),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const oldEquipment = <?=json_encode((string)($_POST['equipment_id']??''))?>;
-
-    const category = document.getElementById('equipment_category');
-    const facility = document.getElementById('facility_id');
-    const facilitySelect = document.getElementById('facility_select');
-    const mappedFacility = document.getElementById('mapped_facility_id');
-    const floor = document.getElementById('floor_id');
-    const room = document.getElementById('room_id');
-    const floorChoice = document.getElementById('floor_choice');
-    const locationSelection = document.getElementById('location_selection');
+    const floorSelect = document.getElementById('floor_choice');
+    const roomSelect = document.getElementById('room_id');
+    const categorySelect = document.getElementById('equipment_category');
     const equipmentGroup = document.getElementById('equipment_group');
-    const equipment = document.getElementById('equipment_id');
-    const unlistedFields = document.getElementById('unlisted_location_fields');
-    const reportedLocation = document.getElementById('reported_location');
-    const reportedEquipment = document.getElementById('reported_equipment');
-    const reportedEquipmentGroup = document.getElementById('reported_equipment_group');
-    const facilitySyncHint = document.getElementById('facility_sync_hint');
-    const oldFacilityChoice = <?=json_encode((string)($_POST['facility_id']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-    const oldFloorChoice = <?=json_encode((string)($_POST['floor_choice']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
-
-    const FLOOR_LABELS = { ground: 'Ground Floor', '2nd': '2nd Floor', '3rd': '3rd Floor', '4th': '4th Floor' };
-    const STANDARD_FLOORS = ['ground', '2nd', '3rd', '4th'];
-
-    function lastSynced(value) {
-        const date = new Date(value);
-        return !value || Number.isNaN(date.getTime()) ? 'Sync time unavailable' : 'Last synced ' + date.toLocaleString();
-    }
-
-    // Order matters: Facility -> Floor -> Room / Location.
-    const lockDefs = [
-        { select: floorChoice, needs: [facilitySelect] },
-        { select: locationSelection, needs: [floorChoice] },
-        { select: equipment, needs: [category, floorChoice, locationSelection] }
-    ];
-    lockDefs.forEach(d => {
-        d.group = d.select.closest('.form-group');
-        d.wrap  = d.select.closest('.select-wrap');
-        d.guard = d.wrap.querySelector('.select-guard');
-        d.label = d.group.querySelector('label');
-    });
-    function firstMissing(d) { return d.needs.find(el => !el.value) || null; }
-    function syncLocks() {
-        const electrical = category.value === 'Electrical';
-        const unlisted = facility.value === 'unlisted';
-        equipmentGroup.hidden = !electrical || unlisted;
-        unlistedFields.hidden = !unlisted;
-        reportedLocation.disabled = !unlisted;
-        reportedLocation.required = unlisted;
-        reportedEquipment.disabled = !unlisted || !electrical;
-        reportedEquipmentGroup.hidden = reportedEquipment.disabled;
-        locationSelection.required = !unlisted;
-        lockDefs.forEach(d => {
-            const locked = !!firstMissing(d)
-                || (d.select === floorChoice && floorChoice.dataset.hasOptions === 'false')
-                || (d.select === locationSelection && locationSelection.dataset.hasOptions === 'false')
-                || (d.select === equipment && !electrical);
-            d.select.disabled = locked;
-            d.group.classList.toggle('is-locked', locked);
-            d.wrap.classList.toggle('locked', locked);
-        });
-    }
-    function flagField(el) {
-        el.style.setProperty('border-color', '#d9534f', 'important');
-        el.style.setProperty('box-shadow', '0 0 0 3px rgba(217,83,79,.18)', 'important');
-        el.addEventListener('change', function clearFlag() {
-            el.style.removeProperty('border-color');
-            el.style.removeProperty('box-shadow');
-            el.removeEventListener('change', clearFlag);
-        });
-    }
-    function redirectTo(el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.focus({ preventScroll: true });
-        flagField(el);
-    }
-    lockDefs.forEach(d => {
-        const onLockedClick = function (e) {
-            const missing = firstMissing(d);
-            if (!missing) return;
-            e.preventDefault();
-            redirectTo(missing);
-        };
-        d.guard.addEventListener('click', onLockedClick);
-        d.label.addEventListener('click', onLockedClick);
-    });
-
-    function normalizeFloor(value) {
-        const text = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-        if (/\bground\b|\bgf\b/.test(text)) return 'ground';
-        if (/\b(?:2nd|second|2)\s*(?:floor|f)?\b/.test(text)) return '2nd';
-        if (/\b(?:3rd|third|3)\s*(?:floor|f)?\b/.test(text)) return '3rd';
-        if (/\b(?:4th|fourth|4)\s*(?:floor|f)?\b/.test(text)) return '4th';
-        return '';
-    }
-
-    function resetSelect(select, placeholder) {
-        select.innerHTML = '';
-        const first = document.createElement('option');
-        first.value = ''; first.textContent = placeholder; first.disabled = true; first.hidden = true; first.style.display = 'none'; first.selected = true;
-        select.appendChild(first);
-    }
-
-    function updateEquipment(selected='') {
-        const electrical = category.value === 'Electrical';
-        equipmentGroup.hidden = !electrical;
-        const equipmentHint = document.getElementById('equipment_hint');
-        resetSelect(equipment, electrical ? 'Select equipment (optional)' : 'Equipment is only available for Electrical concerns');
-        if (!electrical || !locationSelection.value || facility.value === 'unlisted') {
-            equipment.value = '';
-            syncLocks();
-            return;
-        }
-        if (facility.value.startsWith('external:')) {
-            const externalId = facility.value.slice(9);
-            const matches = mrExternalEquipment.filter(x => {
-                const p=x.payload||{};
-                return String(p.facility_id||'')===externalId
-                    && String(p.lifecycle_status||'').toLowerCase()!=='disposed'
-                    && !p.disposed_at && !x.deleted_at;
-            });
-            equipmentHint.textContent = matches.length
-                ? 'LifeCycleTrack references at this facility; room is unspecified.'
-                : 'No LifeCycleTrack equipment is registered at this facility. You can submit without selecting equipment.';
-            matches.forEach(x => {
-                const p=x.payload||{}, option=document.createElement('option');
-                option.value='external:'+x.external_asset_id;
-                option.textContent='LifeCycleTrack · '+p.name+(x.external_asset_tag?' · '+x.external_asset_tag:'')+' · '+lastSynced(x.received_at);
-                if (option.value===selected) option.selected=true;
-                equipment.appendChild(option);
-            });
-            const none=document.createElement('option'); none.value='';
-            none.textContent=matches.length?'No specific equipment':'No matching equipment — submit without equipment';
-            if (!matches.length) none.selected=true;
-            equipment.insertBefore(none,equipment.options[1]||null);
-            syncLocks(); return;
-        }
-        if (!mappedFacility.value || !floor.value) {
-            equipmentHint.textContent='No MaintainTrack floor record is available for local equipment at this location. You can submit without selecting equipment.';
-            const none=document.createElement('option'); none.value=''; none.textContent='No matching equipment — submit without equipment'; none.selected=true;
-            equipment.appendChild(none); syncLocks(); return;
-        }
-        const matches = mrEquipment.filter(x =>
-            String(x.facility_id) === String(mappedFacility.value) &&
-            String(x.floor_id) === String(floor.value) &&
-            String(x.room_id || '') === String(room.value || '') &&
-            String(x.status || '').toLowerCase() === 'active'
-        );
-        equipmentHint.textContent = matches.length
-            ? 'Active MaintainTrack equipment registered at the selected facility / room is listed.'
-            : 'No active equipment is registered at this facility / room. You can submit without selecting equipment.';
-        matches.forEach(x => {
-            const option = document.createElement('option');
-            option.value = x.equipment_id;
-            option.textContent = (x.display_id ? x.display_id + ' — ' : '') + x.name + (x.type ? ' (' + x.type + ')' : '');
-            if (String(x.equipment_id) === String(selected)) option.selected = true;
-            equipment.appendChild(option);
-        });
-        const none = document.createElement('option');
-        none.value = ''; none.textContent = matches.length ? 'No specific equipment' : 'No matching equipment — submit without equipment';
-        if (matches.length === 0) none.selected = true;
-        equipment.insertBefore(none, equipment.options[1] || null);
-        syncLocks();
-    }
-
-    function floorChoiceOf(record) {
-        return normalizeFloor((record.name || '') + ' ' + (record.code || ''));
-    }
-    function externalRecord(value) {
-        const id = String(value || '').slice(9);
-        return mrExternalFacilities.find(x => String(x.external_asset_id) === id) || null;
-    }
-
-    // Facility list: registered facilities from the database, LifeCycleTrack facilities, then "not listed".
-    function buildFacilityOptions(selected) {
-        resetSelect(facilitySelect, 'Select facility');
-        mrFacilities.forEach(f => {
-            const option = document.createElement('option');
-            option.value = f.facility_id;
-            option.textContent = f.name + (f.code ? ' (' + f.code + ')' : '');
-            facilitySelect.appendChild(option);
-        });
-        const externalGroup = document.createElement('optgroup');
-        externalGroup.label = 'LifeCycleTrack facilities';
-        mrExternalFacilities.forEach(x => {
-            const payload = x.payload || {};
-            if (!x.external_asset_id || !payload.name || !floorChoiceOf({ name: payload.location })) return;
-            const option = document.createElement('option');
-            option.value = 'external:' + x.external_asset_id;
-            option.textContent = payload.name + (x.external_asset_tag ? ' · ' + x.external_asset_tag : '');
-            externalGroup.appendChild(option);
-        });
-        if (externalGroup.children.length) facilitySelect.appendChild(externalGroup);
-        const unlistedOption = document.createElement('option');
-        unlistedOption.value = 'unlisted';
-        unlistedOption.textContent = 'Asset or location not listed';
-        facilitySelect.appendChild(unlistedOption);
-        facilitySelect.value = selected || '';
-        if ((facilitySelect.value || '') !== (selected || '')) facilitySelect.selectedIndex = 0;
-    }
-
-    // Floors come from the facility_floors table for the chosen facility.
-    function updateFloors(pick = '') {
-        const value = facilitySelect.value || '';
-        const choices = [];
-        if (value === 'unlisted') {
-            STANDARD_FLOORS.forEach(c => choices.push(c));
-        } else if (value.startsWith('external:')) {
-            const ext = externalRecord(value);
-            const c = ext ? floorChoiceOf({ name: (ext.payload || {}).location }) : '';
-            if (c) choices.push(c);
-        } else if (value) {
-            mrFloors.forEach(f => {
-                const c = String(f.facility_id) === value ? floorChoiceOf(f) : '';
-                if (c && !choices.includes(c)) choices.push(c);
-            });
-            choices.sort((a, b) => STANDARD_FLOORS.indexOf(a) - STANDARD_FLOORS.indexOf(b));
-        }
-        const placeholder = !value ? 'Select a facility first' : (choices.length ? 'Select floor' : 'No floors registered for this facility');
-        resetSelect(floorChoice, placeholder);
-        choices.forEach(c => {
-            const option = document.createElement('option');
-            option.value = c;
-            option.textContent = FLOOR_LABELS[c];
-            floorChoice.appendChild(option);
-        });
-        floorChoice.dataset.hasOptions = choices.length ? 'true' : 'false';
-        const auto = value.startsWith('external:') && choices.length === 1 ? choices[0] : '';
-        const chosen = pick || auto;
-        if (chosen && choices.includes(chosen)) floorChoice.value = chosen;
-        syncLocks();
-    }
-
-    // Rooms come from facility_rooms for the chosen floor; a floor with no rooms is used directly.
-    function updateLocations(restoreLocation = '', equipmentPick = '') {
-        const value = facilitySelect.value || '';
-        const choice = floorChoice.value || '';
-        const options = [];
-        if (value.startsWith('external:') && choice) {
-            const ext = externalRecord(value);
-            if (ext && ext.payload && ext.payload.name) {
-                options.push({ value: ['external', ext.external_asset_id], label: ext.payload.name + ' (LifeCycleTrack)' });
-            }
-        } else if (value && value !== 'unlisted' && choice) {
-            mrFloors.forEach(f => {
-                if (String(f.facility_id) !== value || floorChoiceOf(f) !== choice) return;
-                const rooms = mrRooms.filter(r => String(r.floor_id) === String(f.floor_id));
-                if (rooms.length) {
-                    rooms.forEach(r => options.push({
-                        value: ['local', value, String(f.floor_id), String(r.room_id)],
-                        label: r.name + (r.code ? ' (' + r.code + ')' : '')
-                    }));
-                } else {
-                    options.push({ value: ['local', value, String(f.floor_id), ''], label: f.name });
-                }
-            });
-        }
-        const placeholder = !value ? 'Select a facility first'
-            : (value === 'unlisted' ? 'Not needed for unlisted locations'
-            : (!choice ? 'Select a floor first'
-            : (options.length ? 'Select room / location' : 'No rooms or locations on this floor')));
-        resetSelect(locationSelection, placeholder);
-        locationSelection.dataset.hasOptions = options.length ? 'true' : 'false';
-        options.forEach(x => {
-            const option = document.createElement('option');
-            option.value = JSON.stringify(x.value);
-            option.textContent = x.label;
-            locationSelection.appendChild(option);
-        });
-        const restoreMatch = options.some(x => JSON.stringify(x.value) === restoreLocation);
-        if (restoreMatch) locationSelection.value = restoreLocation;
-        else if (value.startsWith('external:') && options.length === 1) locationSelection.value = JSON.stringify(options[0].value);
-        applyLocation(equipmentPick);
-    }
-
-    function applyLocation(selectedEquipment = '') {
-        floor.value = ''; room.value = ''; mappedFacility.value = '';
-        facilitySyncHint.textContent = '';
-        if (locationSelection.value) {
-            try {
-                const value = JSON.parse(locationSelection.value);
-                if (value[0] === 'external') {
-                    const snapshot = mrExternalFacilities.find(item => String(item.external_asset_id) === String(value[1]));
-                    facilitySyncHint.textContent = lastSynced(snapshot?.received_at);
-                } else if (value[0] === 'local') {
-                    mappedFacility.value = value[1] || '';
-                    floor.value = value[2] || '';
-                    room.value = value[3] || '';
-                }
-            } catch (_) {}
-        }
-        updateEquipment(selectedEquipment);
-    }
-
-    function refreshFacility(floorPick = '', locationPick = '', equipmentPick = '') {
-        facility.value = facilitySelect.value || '';
-        mappedFacility.value = '';
-        updateFloors(floorPick);
-        updateLocations(locationPick, equipmentPick);
-    }
-    function refreshFloor() {
-        updateLocations('', '');
-    }
-
-    facilitySelect.addEventListener('change', () => { clearFieldFlag(facilitySelect); refreshFacility(); });
-    floorChoice.addEventListener('change', () => { clearFieldFlag(floorChoice); refreshFloor(); });
-    locationSelection.addEventListener('change', () => applyLocation());
-    category.addEventListener('change', () => updateEquipment());
+    const equipmentSelect = document.getElementById('equipment_id');
+    const oldRoom = <?=json_encode((string)($_POST['room_id']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
+    const oldEquipmentRaw = <?=json_encode((string)($_POST['equipment_id']??''),JSON_HEX_TAG|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_HEX_AMP)?>;
+    const oldEquipment = oldEquipmentRaw.startsWith('external:') ? oldEquipmentRaw.slice(9) : oldEquipmentRaw;
 
     function clearFieldFlag(el) {
         el.style.removeProperty('border-color');
         el.style.removeProperty('box-shadow');
         el.style.borderColor = '';
     }
+    function resetSelect(select, placeholder, disabled=true) {
+        select.innerHTML = '';
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = placeholder;
+        option.disabled = true;
+        option.selected = true;
+        select.appendChild(option);
+        select.disabled = disabled;
+    }
+    function updateEquipment(selected='') {
+        const electrical = categorySelect.value === 'Electrical';
+        equipmentGroup.hidden = !electrical;
+        resetSelect(equipmentSelect, electrical ? 'No specific equipment' : 'Equipment is only available for Electrical concerns', !electrical || !floorSelect.value || !roomSelect.value);
+        if (!electrical || !floorSelect.value || !roomSelect.value) return;
 
-    // Initial state (restores values after a failed submission).
-    buildFacilityOptions(oldFacilityChoice);
-    refreshFacility(oldFloorChoice, JSON.stringify(oldLocation), oldEquipment);
-    syncLocks();
-
-    // Reset buttons: clear only their own section and refresh anything that depends on it.
+        let location;
+        try { location = JSON.parse(roomSelect.value); } catch (_) { return; }
+        const facilityId = String(location[0] || ''), roomName = String(location[1] || '');
+        const matches = mrExternalEquipment.filter(item => {
+            const p = item.payload || {};
+            return String(p.facility_id || '') === facilityId && String(p.location || '').trim() === roomName;
+        });
+        const selectedExists = matches.some(item => String(item.external_asset_id) === String(selected));
+        const none = document.createElement('option');
+        none.value = '';
+        none.textContent = matches.length ? 'No specific equipment' : 'No active equipment in this room';
+        none.selected = !selectedExists;
+        equipmentSelect.appendChild(none);
+        matches.forEach(item => {
+            const option = document.createElement('option');
+            option.value = 'external:' + item.external_asset_id;
+            const p = item.payload || {};
+            option.textContent = p.name + (item.external_asset_tag ? ' · ' + item.external_asset_tag : '');
+            option.selected = selectedExists && String(item.external_asset_id) === String(selected);
+            equipmentSelect.appendChild(option);
+        });
+        equipmentSelect.disabled = false;
+    }
+    function updateRooms(selected='', selectedEquipment='') {
+        resetSelect(roomSelect, floorSelect.value ? 'Select room' : 'Select a floor first', !floorSelect.value);
+        equipmentSelect.value = '';
+        if (!floorSelect.value) { updateEquipment(); return; }
+        const facilities = mrExternalFacilities.filter(item => {
+            const p = item.payload || {};
+            return normalizeFloor(p.location) === floorSelect.value;
+        });
+        const roomOptions = [];
+        facilities.forEach(facility => {
+            const facilityId = String(facility.external_asset_id || ''), p = facility.payload || {};
+            const roomName = String(p.name || '').trim();
+            if (facilityId !== '' && roomName !== '') roomOptions.push({
+                value: JSON.stringify([facilityId, roomName]),
+                label: roomName
+            });
+        });
+        roomOptions.sort((a,b) => a.label.localeCompare(b.label));
+        roomOptions.forEach(item => {
+            const option = document.createElement('option');
+            option.value = item.value;
+            option.textContent = item.label;
+            option.selected = item.value === selected;
+            roomSelect.appendChild(option);
+        });
+        if (!selected || !roomOptions.some(item => item.value === selected)) roomSelect.selectedIndex = 0;
+        roomSelect.disabled = false;
+        document.getElementById('room_hint').textContent = roomOptions.length
+            ? 'Rooms are read from LifecycleTrack facilities. Equipment is filtered to the selected room.'
+            : 'No LifecycleTrack rooms are synced for this floor yet.';
+        updateEquipment(selectedEquipment);
+    }
+    function normalizeFloor(value) {
+        const text = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (/\bground\b|\bgf\b/.test(text)) return 'ground';
+        if (/\b(?:floor|level|storey|story)\s*(?:2nd|second|2)\b|\b(?:2nd|second|2)\s*(?:floor|level|storey|story|f)?\b/.test(text)) return '2nd';
+        if (/\b(?:floor|level|storey|story)\s*(?:3rd|third|3)\b|\b(?:3rd|third|3)\s*(?:floor|level|storey|story|f)?\b/.test(text)) return '3rd';
+        if (/\b(?:floor|level|storey|story)\s*(?:4th|fourth|4)\b|\b(?:4th|fourth|4)\s*(?:floor|level|storey|story|f)?\b/.test(text)) return '4th';
+        return text;
+    }
     document.getElementById('resetDetailsBtn').addEventListener('click', function () {
-        const concernEl = document.getElementById('concern');
-        concernEl.value = '';
-        clearFieldFlag(concernEl);
-        category.selectedIndex = 0;
-        clearFieldFlag(category);
-        category.dispatchEvent(new Event('change'));
+        const concern = document.getElementById('concern');
+        concern.value = '';
+        clearFieldFlag(concern);
+        categorySelect.selectedIndex = 0;
+        clearFieldFlag(categorySelect);
+        updateEquipment();
     });
-    document.getElementById('resetFacilityBtn').addEventListener('click', function () {
-        facilitySelect.selectedIndex = 0;
-        clearFieldFlag(facilitySelect);
-        refreshFacility();
+    document.getElementById('resetLocationBtn').addEventListener('click', function () {
+        floorSelect.selectedIndex = 0;
+        clearFieldFlag(floorSelect);
+        updateRooms();
     });
-    syncLocks();
-
+    floorSelect.addEventListener('change', () => updateRooms());
+    roomSelect.addEventListener('change', () => updateEquipment());
+    categorySelect.addEventListener('change', () => updateEquipment());
+    updateRooms(oldRoom, oldEquipment);
     /* ==========================================
        DATE CALENDAR (replaces the browser date field)
        The chosen day is saved in the hidden date_reported field as YYYY-MM-DD.
