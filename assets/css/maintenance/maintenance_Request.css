@@ -1370,6 +1370,19 @@
   padding: 16px;
   margin-bottom: 14px;
 }
+.mp-condition-tip {
+  padding: 12px;
+  border-left: 3px solid #1769aa;
+  border-radius: 8px;
+  background: #f2f7fc;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.mp-condition-tip-label { display: block; color: #17416e; font-size: 11px; font-weight: 800; margin-bottom: 6px; }
+.mp-condition-tip p { margin: 6px 0; }
+.mp-condition-tip ul { margin: 8px 0; padding-left: 18px; }
+.mp-condition-tip-note, .mp-condition-tip-meta { color: #64748b; font-size: 11px; }
 .mp-request-id-card {
   display: flex;
   justify-content: space-between;

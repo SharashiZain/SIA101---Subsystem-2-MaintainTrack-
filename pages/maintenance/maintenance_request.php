@@ -22,6 +22,37 @@ function mpApi(string $method, string $endpoint, ?array $payload = null, array $
     return ['success'=>$ok,'data'=>$decoded,'error'=>$ok?null:(is_array($decoded)?($decoded['message']??$decoded['details']??$decoded['hint']??$raw):$raw),'status'=>$code];
 }
 function mpText($v, string $fallback='—'): string { return htmlspecialchars((string)($v ?? $fallback),ENT_QUOTES,'UTF-8'); }
+function mpConditionRecommendation(array $history, string $current): array {
+    $valid=['Good','Fair','Poor'];
+    $trend=[];
+    foreach ($history as $item) {
+        if (!is_array($item)) continue;
+        $label=trim(explode('·',(string)($item['label']??''),2)[0]);
+        foreach ($valid as $condition) {
+            if (strcasecmp($label,$condition)===0) { $trend[]=$condition; break; }
+        }
+    }
+    $current=trim($current);
+    if (!in_array($current,$valid,true)) $current=$trend[0]??'';
+    $recent=array_slice($trend,0,5);
+    $nonGood=count(array_filter($recent,static fn(string $value):bool=>$value!=='Good'));
+    if ($current==='Poor' && $nonGood>=2) {
+        $advice='Recent assessments repeatedly show deterioration. Prioritize corrective work, review earlier repair outcomes, and confirm the asset is safe before returning it to service.';
+    } elseif ($current==='Poor') {
+        $advice='Prioritize corrective work for the Poor condition. Inspect the asset before operation and record its observed condition after the work.';
+    } elseif ($current==='Fair' && $nonGood>=2) {
+        $advice='Recent assessments repeatedly show a non-good condition. Check for a recurring cause, review earlier repair outcomes, and plan a follow-up assessment.';
+    } elseif ($current==='Fair') {
+        $advice='Inspect for wear or an emerging fault and address it before it worsens. Record the observed condition after the work.';
+    } elseif ($current==='Good' && $nonGood>0) {
+        $advice='The latest condition is Good after earlier non-good assessments. Confirm the previous issue remains resolved and monitor for recurrence.';
+    } elseif ($current==='Good') {
+        $advice='Complete the reported maintenance, perform a routine check, and record the observed condition when the work is finished.';
+    } else {
+        $advice='LifeCycleTrack condition evidence is not available yet. Follow the reported issue, inspect the asset, and record your observed condition.';
+    }
+    return ['condition'=>$current,'count'=>count($trend),'history'=>array_slice($history,0,3),'text'=>$advice];
+}
 function mpIsUuid(string $value): bool { return (bool)preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $value); }
 function mpUpload(string $path, string $tmp, string $mime): array {
     $base=rtrim((string)SUPABASE_URL,'/'); $key=(string)SUPABASE_SECRET_KEY;
@@ -195,6 +226,7 @@ if (!mpIsUuid($operationId)) $operationId = vsprintf('%s%s-%s-%s-%s-%s%s%s',str_
 $linkedAssetId = (string)($request['external_equipment_id']??$request['external_facility_id']??'');
 $linkedAsset = null;
 $evidenceRows = [];
+$conditionRecommendation = ['condition'=>'','count'=>0,'history'=>[],'text'=>'LifeCycleTrack condition evidence is not available yet. Follow the reported issue, inspect the asset, and record your observed condition.'];
 if ($request && $linkedAssetId!=='' && empty($request['asset_review_required'])) {
     $entity = empty($request['external_equipment_id']) ? 'facility' : 'equipment';
     $snapshot = mpApi('GET','external_asset_snapshots?select=payload,source_updated_at&deleted_at=is.null&external_system=eq.LifeCycleTrack'
@@ -206,6 +238,7 @@ if ($request && $linkedAssetId!=='' && empty($request['asset_review_required']))
         .'&asset_id=eq.'.rawurlencode($linkedAssetId).'&entity_type=eq.'.$entity.'&limit=1');
     $body = $evidence['data'][0]['payload']??null;
     if (is_array($body) && $linkedAsset) {
+        $conditionRecommendation = mpConditionRecommendation(is_array($body['conditions']??null)?$body['conditions']:[],(string)($body['condition']??$payload['condition']??''));
         if (!empty($body['condition'])) $evidenceRows[]=['Current condition','',(string)$body['condition']];
         foreach (['conditions'=>'Condition history','outcomes'=>'Repair outcome','anomalies'=>'Reviewed anomaly'] as $key=>$label) {
             foreach ($body[$key]??[] as $item) {
@@ -485,6 +518,13 @@ renderHead('Request Details', 'Request.css', 'maintenance');
         <aside class="mp-detail-side">
           <section class="mp-panel">
             <h2 class="mp-section-title">Tool Tip</h2>
+            <div class="mp-condition-tip">
+              <span class="mp-condition-tip-label">LifeCycleTrack condition recommendation</span>
+              <p><?=mpText($conditionRecommendation['text'])?></p>
+              <?php if ($conditionRecommendation['condition']!==''): ?><p class="mp-condition-tip-meta">Latest condition: <strong><?=mpText($conditionRecommendation['condition'])?></strong> · <?=mpText((string)$conditionRecommendation['count'])?> recorded assessment(s)</p><?php endif; ?>
+              <?php if ($conditionRecommendation['history']): ?><ul><?php foreach ($conditionRecommendation['history'] as $item): ?><li><?=mpText($item['at']??'Date not provided')?> · <?=mpText($item['label']??'Condition assessment')?></li><?php endforeach; ?></ul><?php endif; ?>
+              <p class="mp-condition-tip-note">Advisory only. Inspect the asset and use your professional judgment; record your observed condition in the update form.</p>
+            </div>
           </section>
 
           <section class="mp-panel">
