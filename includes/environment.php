@@ -11,25 +11,22 @@ if (!function_exists('maintaintrack_env')) {
     function maintaintrack_env(string $name, string $default = ''): string
     {
         static $settings = null;
-
-    static $settings = null;
-    if ($settings === null) {
-        $settings = [];
-        $explicit = getenv('MAINTAINTRACK_ENV_FILE');
-        $paths = $explicit !== false && trim($explicit) !== ''
-            ? [trim($explicit)]
-            // Prefer the .env beside this application. Keep the legacy
-            // XAMPP-level file as a fallback for deployments not yet migrated.
-            : [dirname(__DIR__) . DIRECTORY_SEPARATOR . '.env',
-               dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'MaintainTrack.env'];
-        foreach ($paths as $path) {
-            if (!is_file($path) || !is_readable($path)) {
-                continue;
-            }
-            $parsed = @parse_ini_file($path, false, INI_SCANNER_RAW);
-            if (is_array($parsed)) {
-                $settings = $parsed;
-                break;
+        if ($settings === null) {
+            $settings = [];
+            $explicit = getenv('MAINTAINTRACK_ENV_FILE');
+            $paths = $explicit !== false && trim($explicit) !== ''
+                ? [trim($explicit)]
+                : [dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'MaintainTrack.env',
+                   dirname(__DIR__) . DIRECTORY_SEPARATOR . '.env'];
+            foreach ($paths as $path) {
+                if (!is_file($path) || !is_readable($path)) {
+                    continue;
+                }
+                $parsed = @parse_ini_file($path, false, INI_SCANNER_RAW);
+                if (is_array($parsed)) {
+                    $settings = $parsed;
+                    break;
+                }
             }
         }
 
