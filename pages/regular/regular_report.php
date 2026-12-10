@@ -65,6 +65,13 @@ function reportFloorChoice($value): string {
     if (preg_match('/\b(?:floor|level|storey|story)\s*(?:4th|fourth|4)\b|\b(?:4th|fourth|4)\s*(?:floor|level|storey|story|f)?\b/', $text)) return '4th';
     return trim($text);
 }
+function reportLocationMatchesRoom($location, $roomName): bool {
+    $location = strtolower(preg_replace('/[^a-z0-9]+/i', ' ', (string) $location) ?? '');
+    $roomName = strtolower(preg_replace('/[^a-z0-9]+/i', ' ', (string) $roomName) ?? '');
+    $location = trim($location);
+    $roomName = trim($roomName);
+    return $roomName !== '' && ($location === $roomName || str_ends_with($location, ' ' . $roomName));
+}
 function mrUpload(string $path, string $tmp, string $mime): array {
     $url=rtrim(SUPABASE_URL,'/').'/storage/v1/object/report-images/'.implode('/',array_map('rawurlencode',explode('/',$path)));
     $bytes=file_get_contents($tmp); if ($bytes===false) return ['success'=>false,'error'=>'Unable to read uploaded image.'];
@@ -176,9 +183,10 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
             $room=['name'=>$reportedRoom];
         }
         if ($error==='') {
-            $roomEquipment=array_values(array_filter($externalEquipment,static function(array $candidate) use ($externalFacilityId): bool {
+            $roomEquipment=array_values(array_filter($externalEquipment,static function(array $candidate) use ($externalFacilityId,$reportedRoom): bool {
                 $payload=is_array($candidate['payload']??null)?$candidate['payload']:[];
-                return (string)($payload['facility_id']??'')===$externalFacilityId;
+                return (string)($payload['facility_id']??'')===$externalFacilityId
+                    || reportLocationMatchesRoom($payload['location']??'', $reportedRoom);
             }));
             if ($error==='' && $externalEquipmentId!=='') {
                 foreach ($roomEquipment as $candidate) {
@@ -558,7 +566,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const facilityId = String(location[0] || ''), roomName = String(location[1] || '');
         const matches = mrExternalEquipment.filter(item => {
             const p = item.payload || {};
-            return String(p.facility_id || '') === facilityId && String(p.location || '').trim() === roomName;
+            return String(p.facility_id || '') === facilityId || locationMatchesRoom(p.location, roomName);
         });
         const selectedExists = matches.some(item => String(item.external_asset_id) === String(selected));
         const none = document.createElement('option');
@@ -615,6 +623,14 @@ document.addEventListener('DOMContentLoaded', function () {
         if (/\b(?:floor|level|storey|story)\s*(?:3rd|third|3)\b|\b(?:3rd|third|3)\s*(?:floor|level|storey|story|f)?\b/.test(text)) return '3rd';
         if (/\b(?:floor|level|storey|story)\s*(?:4th|fourth|4)\b|\b(?:4th|fourth|4)\s*(?:floor|level|storey|story|f)?\b/.test(text)) return '4th';
         return text;
+    }
+    function locationMatchesRoom(location, roomName) {
+        const normalizedLocation = String(location || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const normalizedRoom = String(roomName || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        return normalizedRoom !== '' && (
+            normalizedLocation === normalizedRoom ||
+            normalizedLocation.endsWith(' ' + normalizedRoom)
+        );
     }
     document.getElementById('resetDetailsBtn').addEventListener('click', function () {
         const concern = document.getElementById('concern');

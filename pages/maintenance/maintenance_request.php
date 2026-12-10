@@ -484,6 +484,10 @@ renderHead('Request Details', 'Request.css', 'maintenance');
 
         <aside class="mp-detail-side">
           <section class="mp-panel">
+            <h2 class="mp-section-title">Tool Tip</h2>
+          </section>
+
+          <section class="mp-panel">
             <h2 class="mp-section-title">Reported Photo</h2>
             <?php if (!empty($request['image_path'])): $originalPhoto=mpSignedUrl((string)$request['image_path']); ?>
               <?php if ($originalPhoto!==''): ?>

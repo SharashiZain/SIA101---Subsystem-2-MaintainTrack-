@@ -1,5 +1,5 @@
 /* =========================================
-   REPORT PAGE STYLES (REGULAR) - FIXED
+   REPORT PAGE STYLES (REGULAR)
 ========================================= */
 
 .page {
@@ -9,10 +9,16 @@
   padding: calc(24px * var(--content-scale, 1))
     calc(30px * var(--content-scale, 1)) calc(50px * var(--content-scale, 1));
 }
-/* Header banner */
+
 /* =========================================
    TOP HEADER (dark navy banner)
 ========================================= */
+
+/* Anchor for the glow in ::after so it stays inside the banner */
+.top-header {
+  position: relative;
+  overflow: hidden;
+}
 
 .top-header::after {
   content: "";
@@ -48,7 +54,10 @@
   color: rgba(255, 255, 255, 0.85);
 }
 
-/* Report card */
+/* =========================================
+   REPORT CARD
+========================================= */
+
 .report-card {
   position: relative;
   z-index: 1;
@@ -59,11 +68,14 @@
   border: 1px solid #d9e5ec;
   border-radius: 16px;
   box-shadow: 0 10px 28px rgba(18, 63, 104, 0.14);
-  overflow: hidden;
+  /* "clip" keeps the rounded corners but, unlike "hidden", does not
+     turn the card into a scroll container - so .sticky-actions inside
+     it can actually stick to the bottom of the viewport. */
+  overflow: clip;
 }
 
 .section-title {
-  margin: 20px 0 20px;
+  margin: 20px 0;
   padding: 11px 16px;
   border-left: 4px solid #1769aa;
   border-radius: 8px;
@@ -75,10 +87,27 @@
   letter-spacing: 0.8px;
 }
 
+/* =========================================
+   FORM GRID
+   .form-row          -> 2 columns (default)
+   .form-row.cols-3   -> 3 columns (e.g. Floor / Room / Date)
+   .form-group.full   -> spans the whole row
+========================================= */
+
 .form-row {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 25px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* the vertical rhythm comes from .form-group margin-bottom,
+     so no row-gap here (it used to double up the spacing) */
+  gap: 0 25px;
+}
+
+.form-row.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.form-group.full {
+  grid-column: 1 / -1;
 }
 
 .form-group {
@@ -96,7 +125,7 @@
   font-weight: 700;
 }
 
-/* FIXED: Force inputs to look like proper input boxes */
+/* Force inputs to look like proper input boxes */
 .form-group input,
 .form-group select,
 .form-group textarea {
@@ -108,11 +137,17 @@
   font-family: inherit;
   outline: none;
   padding: 10px 15px !important;
-  height: 44px;
   box-sizing: border-box;
   transition:
     border-color 0.18s ease,
     box-shadow 0.18s ease;
+}
+
+/* Fixed height for single-line controls only
+   (checkboxes, radios and file inputs keep their own size) */
+.form-group input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.form-group select {
+  height: 44px;
 }
 
 .form-group input:focus,
@@ -122,6 +157,7 @@
   box-shadow: 0 0 0 3px rgba(47, 128, 199, 0.15) !important;
 }
 
+.form-group textarea,
 .description-group textarea {
   min-height: 110px;
   height: 140px;
@@ -129,7 +165,10 @@
   padding-top: 12px !important;
 }
 
-/* Upload */
+/* =========================================
+   UPLOAD
+========================================= */
+
 .upload-box {
   width: 100%;
   height: 140px;
@@ -184,74 +223,6 @@
   font-size: 12px;
 }
 
-/* Actions */
-.form-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 15px;
-  margin-top: 25px;
-  padding-top: 18px;
-  border-top: 1px solid #e7eef3;
-}
-
-.cancel-button,
-.submit-button {
-  min-width: 120px;
-  height: 45px;
-  border-radius: 10px;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-
-.cancel-button {
-  border: 1px solid #cfdde5;
-  background: #f7fafc;
-  color: #245b7c;
-}
-
-.cancel-button:hover {
-  background: #eef4f8;
-  border-color: #b9cfdd;
-}
-
-.submit-button {
-  border: 0;
-  background: linear-gradient(135deg, #2f85c8, #1769aa);
-  color: #ffffff;
-  box-shadow: 0 4px 10px rgba(23, 105, 170, 0.22);
-}
-
-.submit-button:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 7px 16px rgba(23, 105, 170, 0.28);
-}
-
-/* Responsive */
-@media (max-width: 768px) {
-  .form-row {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-  .report-card {
-    padding: 20px 18px;
-  }
-  .form-actions {
-    flex-direction: column;
-  }
-  .cancel-button,
-  .submit-button {
-    width: 100%;
-  }
-}
-
-/* =========================================
-   UPLOAD FORMATS HELPER TEXT
-========================================= */
-
 .upload-formats {
   display: block;
   margin-top: 4px;
@@ -261,25 +232,22 @@
   letter-spacing: 0.02em;
 }
 
-/* =========================================
-   UPLOAD PREVIEW
-========================================= */
-
+/* Upload preview */
 .upload-preview-wrap {
   position: relative;
   margin-top: 12px;
   border-radius: 10px;
   overflow: hidden;
-  border: 1px solid var(--border, #d9e5ec);
+  border: 1px solid var(--border-color, #d9e5ec);
   background: #f8fafc;
-  max-width: 320px;
+  max-width: 280px;
 }
 
 .upload-preview-wrap img {
   display: block;
   width: 100%;
   height: auto;
-  max-height: 220px;
+  max-height: 200px;
   object-fit: contain;
   background: #ffffff;
 }
@@ -296,6 +264,7 @@
   border: none;
   font-size: 14px;
   font-weight: 800;
+  font-family: inherit;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -309,7 +278,11 @@
   background: #b91c1c;
   transform: scale(1.08);
 }
-/* Required/optional markers */
+
+/* =========================================
+   REQUIRED / OPTIONAL MARKERS
+========================================= */
+
 .required {
   color: #dc2626;
   font-weight: 800;
@@ -325,30 +298,45 @@
   margin-left: 2px;
 }
 
+/* =========================================
+   ACTION BUTTONS
+========================================= */
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 15px;
+  margin-top: 25px;
+  padding-top: 18px;
+  border-top: 1px solid #e7eef3;
+}
+
 /* Sticky submit bar */
 .sticky-actions {
   position: sticky;
   bottom: 0;
+  z-index: 10;
   display: flex;
   justify-content: flex-end;
   gap: 12px;
+  margin-top: 20px;
   padding: 16px 24px;
   background: #ffffff;
   border: 1px solid var(--border-color, #d9e5ec);
   border-radius: 14px;
   box-shadow: 0 -4px 16px rgba(18, 63, 104, 0.08);
-  z-index: 10;
-  margin-top: 20px;
 }
 
 .cancel-button,
 .submit-button {
+  min-width: 120px;
   height: 44px;
   padding: 0 24px;
   border-radius: 10px;
+  font-family: inherit;
   font-size: 14px;
   font-weight: 700;
-  font-family: inherit;
   cursor: pointer;
   transition: all 0.2s ease;
 }
@@ -365,52 +353,16 @@
 }
 
 .submit-button {
+  min-width: 140px;
   background: linear-gradient(135deg, #1769aa, #155b91);
   color: #ffffff;
   border: none;
   box-shadow: 0 4px 12px rgba(23, 105, 170, 0.22);
-  min-width: 140px;
 }
 
 .submit-button:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 16px rgba(23, 105, 170, 0.32);
-}
-
-/* Upload preview */
-.upload-preview-wrap {
-  position: relative;
-  margin-top: 12px;
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--border-color, #d9e5ec);
-  max-width: 280px;
-}
-
-.upload-preview-wrap img {
-  display: block;
-  width: 100%;
-  max-height: 200px;
-  object-fit: contain;
-}
-
-.upload-remove {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: rgba(220, 38, 38, 0.9);
-  color: #ffffff;
-  border: none;
-  cursor: pointer;
-  font-weight: 800;
-  font-family: inherit;
-}
-
-.upload-remove:hover {
-  background: #b91c1c;
 }
 
 /* =========================================
@@ -462,4 +414,45 @@
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* =========================================
+   RESPONSIVE (kept last so it wins over everything above)
+========================================= */
+
+@media (max-width: 1024px) {
+  .form-row.cols-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .form-row,
+  .form-row.cols-3 {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .report-card {
+    padding: 20px 18px;
+  }
+
+  .form-actions {
+    flex-direction: column;
+  }
+
+  .form-actions .cancel-button,
+  .form-actions .submit-button {
+    width: 100%;
+  }
+
+  .sticky-actions {
+    padding: 12px 14px;
+  }
+
+  .sticky-actions .cancel-button,
+  .sticky-actions .submit-button {
+    flex: 1;
+    min-width: 0;
+  }
 }
